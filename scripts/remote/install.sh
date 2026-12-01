@@ -74,6 +74,10 @@ fi
 
 /usr/bin/install -o root -g root -m 0755 "$ROOT/scripts/remote/idle.py" /usr/local/sbin/better-watch-idle
 /usr/bin/install -o root -g root -m 0644 "$ROOT/scripts/remote/better-watch-idle.service" /etc/systemd/system/better-watch-idle.service
+/usr/bin/install -o root -g root -m 0755 "$ROOT/scripts/remote/usb.py" /usr/local/sbin/better-watch-usb
+/usr/bin/install -o root -g root -m 0644 "$ROOT/scripts/remote/better-watch-usb.service" /etc/systemd/system/better-watch-usb.service
 /usr/bin/systemctl daemon-reload
 /usr/bin/systemctl enable --now better-watch-idle.service
+/usr/bin/systemctl enable better-watch-usb.service
+/usr/bin/systemctl restart better-watch-usb.service
 printf '%s\n' 'Better Watch installed. Restart the user service when playback is idle to activate drive wake protection.'

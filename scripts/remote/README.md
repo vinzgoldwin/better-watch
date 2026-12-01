@@ -20,6 +20,8 @@ It mounts the known ExFAT volume at `/Volumes/Ultra Touch`, retaining cached fil
 
 Systemd owns the mount through `Volumes-Ultra\x20Touch.automount` and its matching mount unit, using volume UUID `3027-844B`. The mount binds to the device lifetime and detaches stale handles on removal; the automount stays available for the next access. Connect also starts the mount before waking the disk, so a running server recovers after reconnect without a restart, even when Linux assigns another device name. Failed starts while the HDD is absent do not disable the server socket. The installer removes the legacy `/mnt/ultra-touch` fstab entry and backs it up under `/var/lib/better-watch/config-backups/`.
 
+Asahi sometimes starts a USB-C port's host controller without the device's link, typically when the HDD follows the phone on the same port. The system service `better-watch-usb` checks both ports every 2 seconds. When a port in host role has a partner but no USB device after 20 seconds, it restarts that port's Type-C controller (`tps6598x`), which repeats the attach like a replug. It tries twice per plug-in and never touches a port in device role, such as the charger. Inspect `journalctl -u better-watch-usb.service` for re-attaches.
+
 System configuration backups: `/var/lib/better-watch/config-backups/`.
 Media tools: `/home/kevin/.local/share/better-watch-media/bin/` (conda-forge FFmpeg).
 

@@ -1,0 +1,10 @@
+[Unit]
+Description=Better Watch USB-C re-attach for stuck devices
+
+[Service]
+ExecStart=/usr/local/sbin/better-watch-usb
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target
