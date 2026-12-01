@@ -41,3 +41,16 @@ actor MobileCovers {
         return image
     }
 }
+
+actor MobilePortraits {
+    static let shared = MobilePortraits()
+    private let cache = NSCache<NSString, UIImage>()
+    init() { cache.countLimit = 400 }
+    func image(_ path: String) async throws -> UIImage {
+        if let image = cache.object(forKey: path as NSString) { return image }
+        let data = try await API.data(path)
+        guard let image = UIImage(data: data) else { throw ServiceError(message: "Photo unavailable") }
+        cache.setObject(image, forKey: path as NSString)
+        return image
+    }
+}

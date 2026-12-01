@@ -177,6 +177,9 @@ struct RootView: View {
     private var library: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline) {
+                if !store.showArtists && !store.query.artist.isEmpty, let photo = store.artistPhotos[store.query.artist] {
+                    ArtistPortrait(name: store.query.artist, path: photo).frame(width: 44, height: 44).clipShape(Circle()).alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 9 }
+                }
                 Text(store.showArtists ? (store.query.folder.isEmpty ? "Artists" : "Artists in \(store.query.folder)") : store.heading).font(.system(size: 26, weight: .bold)).lineLimit(1)
                 if !store.showArtists && !store.query.artist.isEmpty {
                     if !store.query.folder.isEmpty { Text("in \(store.query.folder)").font(.title3).foregroundStyle(.secondary).lineLimit(1) }
@@ -273,10 +276,12 @@ struct RootView: View {
     private var artistBrowser: some View {
         VStack {
             TextField("Search artists", text: $store.artistSearch).textFieldStyle(.roundedBorder).padding(.horizontal,24)
-            List(store.artistIndex.visible(store.artistSearch), id: \.self) { artist in
-                Button { store.chooseArtist(artist) } label: {
-                    HStack { Text(artist); Spacer(); Text("\(store.artistIndex.counts[artist, default: 0])").foregroundStyle(.secondary); Image(systemName: "chevron.right").foregroundStyle(.secondary) }.padding(.vertical, 5)
-                }.buttonStyle(.plain)
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 132, maximum: 180), spacing: 18)], alignment: .leading, spacing: 20) {
+                    ForEach(store.artistIndex.visible(store.artistSearch), id: \.self) { artist in
+                        ArtistTile(name: artist, path: store.artistPhotos[artist], films: store.artistIndex.counts[artist, default: 0]) { store.chooseArtist(artist) }
+                    }
+                }.padding(24)
             }
         }
     }
@@ -493,5 +498,42 @@ struct TagLayout: Layout {
         var x:CGFloat=0,y:CGFloat=0,row:CGFloat=0;var points:[CGPoint]=[]
         for view in subviews { let s=view.sizeThatFits(.unspecified);if x>0 && x+s.width>width { x=0;y+=row+spacing;row=0 }; points.append(CGPoint(x:x,y:y));x+=s.width+spacing;row=max(row,s.height) }
         return (CGSize(width:width,height:y+row),points)
+    }
+}
+
+struct ArtistPortrait: View {
+    let name: String
+    let path: String?
+    @State private var image: NSImage?
+    var body: some View {
+        ZStack {
+            Color.secondary.opacity(0.18)
+            if let image { Image(nsImage: image).resizable().scaledToFill() }
+            else { Text(name.split(separator: " ").prefix(2).compactMap(\.first).map(String.init).joined()).font(.system(size: 30, weight: .semibold)).foregroundStyle(.secondary) }
+        }
+        .task(id: path) {
+            image = nil
+            guard let path else { return }
+            image = try? await Portraits.shared.image(path)
+        }
+    }
+}
+struct ArtistTile: View {
+    let name: String
+    let path: String?
+    let films: Int
+    let open: () -> Void
+    @State private var hovering = false
+    var body: some View {
+        Button(action: open) {
+            VStack(alignment: .leading, spacing: 6) {
+                ArtistPortrait(name: name, path: path).aspectRatio(1, contentMode: .fit).clipShape(RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(accent, lineWidth: hovering ? 2 : 0))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(name).font(.callout.weight(.medium)).foregroundStyle(hovering ? accent : .primary).lineLimit(1)
+                    Text(films == 1 ? "1 film" : "\(films) films").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                }
+            }.contentShape(Rectangle())
+        }.buttonStyle(.plain).onHover { hovering = $0 }.help("Show \(name)'s films")
     }
 }

@@ -29,7 +29,7 @@ struct Movie: Codable, Identifiable, Hashable {
         return folder == collection ? "" : String(folder.dropFirst(collection.count + 1))
     }
 }
-struct Library: Decodable { var movies: [Movie]; var directories: [String]; var scanning: Bool; var folderTitles: [String: String]? }
+struct Library: Decodable { var movies: [Movie]; var directories: [String]; var scanning: Bool; var folderTitles: [String: String]?; var artistPhotos: [String: String]? }
 struct Mark: Codable {
     var favorite = false; var watchLater = false; var watched = false
     init(favorite: Bool = false, watchLater: Bool = false, watched: Bool = false) { self.favorite = favorite; self.watchLater = watchLater; self.watched = watched }

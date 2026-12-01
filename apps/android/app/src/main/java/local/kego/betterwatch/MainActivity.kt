@@ -21,6 +21,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -112,6 +115,7 @@ private fun Library(model: LibraryModel, results: LibraryResults, modifier: Modi
         Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = menu) { Icon(Icons.Outlined.Menu, "Library menu") }
             Text(if (model.artistsVisible) (if (folder.isEmpty()) "Artists" else "Artists in $folder") else if (artist.isEmpty()) folder.ifEmpty { list.label } else if (folder.isEmpty()) artist else "$artist in $folder", Modifier.weight(1f), fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (!model.artistsVisible && model.artistPhotos.containsKey(artist)) ArtistPortrait(model, artist, Modifier.padding(end = 10.dp).size(36.dp).clip(CircleShape))
             if (!model.artistsVisible && artist.isNotEmpty()) IconButton(onClick = { model.artist = "" }, modifier = Modifier.testTag("clear-artist")) { Icon(Icons.Outlined.Close, "Clear $artist") }
             Text(if (model.artistsVisible) "${model.artists.visible(model.artistSearch).size} artists" else "${filtered.size} films", Modifier.padding(end = 12.dp), color = Color.Gray, fontSize = 12.sp)
         }
@@ -122,8 +126,15 @@ private fun Library(model: LibraryModel, results: LibraryResults, modifier: Modi
             }
         }
         if (model.artistsVisible) {
-            LazyColumn(Modifier.fillMaxSize().padding(20.dp)) {
-                items(model.artists.visible(model.artistSearch), key = { it }) { name -> TextButton(onClick = { model.chooseArtist(name) }, modifier = Modifier.fillMaxWidth()) { Text(name, Modifier.weight(1f)); Text("${model.artists.counts[name] ?: 0}", color = Color.Gray, fontSize = 12.sp); Icon(Icons.Outlined.ChevronRight, null) } }
+            LazyVerticalGrid(GridCells.Adaptive(108.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                items(model.artists.visible(model.artistSearch), key = { it }) { name ->
+                    val films = model.artists.counts[name] ?: 0
+                    Column(Modifier.clickable { model.chooseArtist(name) }.testTag("artist-$name")) {
+                        ArtistPortrait(model, name, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(8.dp)))
+                        Text(name, Modifier.padding(top = 6.dp), fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(if (films == 1) "1 film" else "$films films", color = Color.Gray, fontSize = 12.sp)
+                    }
+                }
             }
         } else {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -221,6 +232,14 @@ private fun FolderPicker(model: LibraryModel, scope: List<Movie>, close: () -> U
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun ArtistPortrait(model: LibraryModel, name: String, modifier: Modifier = Modifier) {
+    Box(modifier.background(Color(0xFF242424)), contentAlignment = Alignment.Center) {
+        Text(name.split(" ").filter { it.isNotEmpty() }.take(2).joinToString("") { it.take(1) }, color = Color.Gray, fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
+        model.artistPhotos[name]?.let { AsyncImage(ImageRequest.Builder(LocalContext.current).data(model.url(it)).crossfade(false).build(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
     }
 }
 

@@ -196,9 +196,21 @@ private fun TvLibrary(model: LibraryModel, films: List<Movie>, ready: Boolean, c
                 }
             }
             if (model.artistsVisible) {
-                LazyColumn(Modifier.weight(1f)) {
-                    items(model.artists.visible(model.artistSearch), key = { it }) { name ->
-                        TvAction(name, { model.chooseArtist(name); focusGeneration++ }, Modifier.fillMaxWidth(), trailing = "${model.artists.counts[name] ?: 0}")
+                LazyVerticalGrid(GridCells.Fixed(6), modifier = Modifier.weight(1f).testTag("tv-artists"),
+                    contentPadding = PaddingValues(5.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                    itemsIndexed(model.artists.visible(model.artistSearch), key = { _, name -> name }) { index, name ->
+                        var focused by remember { mutableStateOf(false) }
+                        val films = model.artists.counts[name] ?: 0
+                        Column(Modifier
+                            .onPreviewKeyEvent { if (index % 6 == 0 && it.key == Key.DirectionLeft && it.type == KeyEventType.KeyDown) { focusSidebar(); true } else false }
+                            .onFocusChanged { focused = it.isFocused }
+                            .border(2.dp, if (focused) Coral else Color.Transparent)
+                            .clickable(role = Role.Button) { model.chooseArtist(name); focusGeneration++ }
+                            .padding(4.dp).testTag("tv-artist-$index")) {
+                            ArtistPortrait(model, name, Modifier.fillMaxWidth().aspectRatio(1f))
+                            Text(name, Modifier.padding(top = 8.dp), color = if (focused) Coral else Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(if (films == 1) "1 film" else "$films films", Modifier.padding(top = 2.dp), color = TvSecondary, fontSize = 12.sp)
+                        }
                     }
                 }
             } else if (films.isEmpty()) {

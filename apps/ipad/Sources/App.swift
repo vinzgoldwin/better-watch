@@ -52,8 +52,21 @@ struct MobileRoot: View {
             Group {
                 if store.loading && store.movies.isEmpty { Text("Connecting to your library…").foregroundStyle(.secondary) }
                 else if store.artistsVisible {
-                    List(store.artistIndex.visible(artistSearch), id: \.self) { artist in
-                        Button { store.chooseArtist(artist) } label: { HStack { Text(artist); Spacer(); Text("\(store.artistIndex.counts[artist, default: 0])").foregroundStyle(.secondary); Image(systemName: "chevron.right") } }
+                    ScrollView {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 132, maximum: 180), spacing: 18)], alignment: .leading, spacing: 20) {
+                            ForEach(store.artistIndex.visible(artistSearch), id: \.self) { artist in
+                                Button { store.chooseArtist(artist) } label: {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        MobileArtistPortrait(name: artist, path: store.artistPhotos[artist]).aspectRatio(1, contentMode: .fit).clipShape(RoundedRectangle(cornerRadius: 8))
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text(artist).font(.callout.weight(.medium)).foregroundStyle(.primary).lineLimit(1)
+                                            let films = store.artistIndex.counts[artist, default: 0]
+                                            Text(films == 1 ? "1 film" : "\(films) films").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                                        }
+                                    }.contentShape(Rectangle())
+                                }.buttonStyle(.plain).accessibilityIdentifier("artist-\(artist)")
+                            }
+                        }.padding(20)
                     }.searchable(text: $artistSearch, prompt: "Search artists")
                 } else { library }
             }
@@ -77,7 +90,12 @@ struct MobileRoot: View {
                 }
                 HStack(spacing: 18) {
                     if !store.query.artist.isEmpty {
-                        Button { store.query.artist = "" } label: { Label(store.query.artist, systemImage: "xmark.circle.fill").lineLimit(1) }
+                        Button { store.query.artist = "" } label: {
+                            HStack(spacing: 8) {
+                                if let photo = store.artistPhotos[store.query.artist] { MobileArtistPortrait(name: store.query.artist, path: photo).frame(width: 30, height: 30).clipShape(Circle()) }
+                                Label(store.query.artist, systemImage: "xmark.circle.fill").lineLimit(1)
+                            }
+                        }
                             .accessibilityLabel("Clear \(store.query.artist)").accessibilityIdentifier("clear-artist")
                     }
                     if !store.query.folder.isEmpty {
@@ -415,6 +433,24 @@ struct ServerSettings: View {
                         dismiss(); Task { await store.configure(normalized) }
                     }.disabled(store.loading) }
                 }
+        }
+    }
+}
+
+struct MobileArtistPortrait: View {
+    let name: String
+    let path: String?
+    @State private var image: UIImage?
+    var body: some View {
+        ZStack {
+            Color.secondary.opacity(0.18)
+            if let image { Image(uiImage: image).resizable().scaledToFill() }
+            else { Text(name.split(separator: " ").prefix(2).compactMap(\.first).map(String.init).joined()).font(.system(size: 30, weight: .semibold)).foregroundStyle(.secondary) }
+        }
+        .task(id: path) {
+            image = nil
+            guard let path else { return }
+            image = try? await MobilePortraits.shared.image(path)
         }
     }
 }

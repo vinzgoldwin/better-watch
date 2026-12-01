@@ -20,6 +20,7 @@ import { readCategories } from './src/lib/categories.js';
 import { movieTitle } from './src/lib/titles.js';
 import { contentId } from './src/lib/content-id.js';
 import { CatalogMetadata, applyMetadata } from './src/lib/catalog-metadata.js';
+import { ArtistPhotos } from './src/lib/artist-photos.js';
 import {
   ENGLISH_SUB_COLLECTIONS,
   isEnglishSubtitleFile,
@@ -37,6 +38,8 @@ const CACHE_DIR = process.env.CACHE_DIR || join(LIBRARY_ROOT, '.better-watch-cac
 const THUMB_DIR = join(CACHE_DIR, 'thumbs');
 const PREVIEW_DIR = join(CACHE_DIR, 'previews');
 const INDEX_PATH = join(CACHE_DIR, 'index.json');
+const ARTIST_DIR = join(CACHE_DIR, 'artists');
+const artistPhotos = new ArtistPhotos(ARTIST_DIR);
 const catalogMetadata = new CatalogMetadata(process.env.METADATA_PATH || join(LIBRARY_ROOT, '.better-watch-metadata.json'));
 const playbackSubtitles = new PlaybackSubtitles(LIBRARY_ROOT);
 const browserPlayback = new BrowserPlayback(LIBRARY_ROOT, playbackSubtitles);
@@ -737,6 +740,18 @@ async function serveStatic(request, response) {
     return;
   }
 
+  if (requestPath.startsWith('/artists/')) {
+    const photoPath = resolve(ARTIST_DIR, requestPath.replace('/artists/', ''));
+    if (!photoPath.startsWith(`${resolve(ARTIST_DIR)}/`) || !photoPath.endsWith('.jpg') || !existsSync(photoPath)) {
+      response.writeHead(404);
+      response.end('Not found');
+      return;
+    }
+    response.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'public, max-age=31536000' });
+    createReadStream(photoPath).pipe(response);
+    return;
+  }
+
   if (requestPath.startsWith('/previews/')) {
     const previewPath = resolve(PREVIEW_DIR, requestPath.replace('/previews/', ''));
     if (!previewPath.startsWith(resolve(PREVIEW_DIR)) || !existsSync(previewPath)) {
@@ -879,7 +894,7 @@ async function handleApi(request, response) {
   if (url.pathname === '/api/library' && request.method === 'GET') {
     await drivePower.connect();
     const metadata = await catalogMetadata.current();
-    sendJson(response, 200, { ...library, movies: applyMetadata(library.movies, metadata.movies), folderTitles: metadata.folders });
+    sendJson(response, 200, { ...library, movies: applyMetadata(library.movies, metadata.movies), folderTitles: metadata.folders, artistPhotos: await artistPhotos.current() });
     return;
   }
 

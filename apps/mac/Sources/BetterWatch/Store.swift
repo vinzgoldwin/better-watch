@@ -15,6 +15,7 @@ import UniformTypeIdentifiers
     @Published private(set) var artistIndex = ArtistIndex()
     @Published private(set) var folderScope: [Movie] = []
     @Published private(set) var folderTitles: [String: String] = [:]
+    @Published private(set) var artistPhotos: [String: String] = [:]
     private var artistScope: String?
     @Published var categoryOptions: [(name: String, key: String, count: Int)] = []
     @Published var marks: [String: Mark] = [:]
@@ -100,7 +101,7 @@ import UniformTypeIdentifiers
         let data = try await API.data("/api/library?artists=1")
         let library = try await Task.detached { try JSONDecoder().decode(Library.self, from: data) }.value
         try Task.checkCancellation()
-        movies = library.movies; directories = library.directories; folderTitles = library.folderTitles ?? [:]
+        movies = library.movies; directories = library.directories; folderTitles = library.folderTitles ?? [:]; artistPhotos = library.artistPhotos ?? [:]
         folders = Array(Set(movies.map(\.topFolder))).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
         artistScope = nil
         scanning = library.scanning; updateResults()

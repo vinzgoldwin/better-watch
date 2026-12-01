@@ -21,6 +21,7 @@ import SwiftUI
     @Published private(set) var artistIndex = ArtistIndex()
     @Published private(set) var folderScope: [Movie] = []
     @Published private(set) var folderTitles: [String: String] = [:]
+    @Published private(set) var artistPhotos: [String: String] = [:]
     private var artistScope: String?
     var heading: String { artistsVisible ? (query.folder.isEmpty ? "Artists" : "Artists in \(query.folder)") : !query.artist.isEmpty ? (query.folder.isEmpty ? query.artist : "\(query.artist) in \(query.folder)") : !query.folder.isEmpty ? query.folder : query.list.rawValue }
     init() {
@@ -39,7 +40,7 @@ import SwiftUI
         do {
             let data = try await API.data("/api/library")
             let library = try await Task.detached { try JSONDecoder().decode(Library.self, from: data) }.value
-            movies = library.movies; directories = library.directories; folderTitles = library.folderTitles ?? [:]; artistScope = nil
+            movies = library.movies; directories = library.directories; folderTitles = library.folderTitles ?? [:]; artistPhotos = library.artistPhotos ?? [:]; artistScope = nil
             try await SharedLibrary.shared.connect(localMarks: [:]); filter()
         } catch { self.error = error.localizedDescription }
         loading = false

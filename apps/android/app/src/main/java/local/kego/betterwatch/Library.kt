@@ -53,6 +53,7 @@ class LibraryModel(application: Application) : AndroidViewModel(application) {
     val positions = mutableStateMapOf<String, Position>()
     var directories by mutableStateOf(emptyList<String>()); private set
     var folderTitles by mutableStateOf(emptyMap<String, String>()); private set
+    var artistPhotos by mutableStateOf(emptyMap<String, String>()); private set
     private var artistCache: Triple<List<Movie>, String, ArtistIndex>? = null
     val artists: ArtistIndex get() = artistCache?.takeIf { it.first === movies && it.second == folder }?.third
         ?: ArtistIndex(if (folder.isEmpty()) movies else movies.filter { it.topFolder == folder }).also { artistCache = Triple(movies, folder, it) }
@@ -108,6 +109,7 @@ class LibraryModel(application: Application) : AndroidViewModel(application) {
                 val parsed = withContext(Dispatchers.Default) { val data = library.getJSONArray("movies"); (0 until data.length()).map { Movie.parse(data.getJSONObject(it)) } }
                 movies = parsed; directories = library.optJSONArray("directories")?.strings() ?: emptyList()
                 folderTitles = library.optJSONObject("folderTitles")?.let { titles -> titles.keys().asSequence().associateWith { titles.getString(it) } } ?: emptyMap()
+                artistPhotos = library.optJSONObject("artistPhotos")?.let { photos -> photos.keys().asSequence().associateWith { photos.getString(it) } } ?: emptyMap()
                 refreshProfile(); subscribe()
             } catch (e: Exception) { if (e is CancellationException) throw e; error = "Could not connect. Check Tailscale and your server." }
             finally { loading = false }

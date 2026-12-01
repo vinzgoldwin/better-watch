@@ -70,6 +70,18 @@ actor Covers {
     }
     func clear() { cache.removeAllObjects() }
 }
+actor Portraits {
+    static let shared = Portraits()
+    private let cache = NSCache<NSString, NSImage>()
+    init() { cache.countLimit = 400 }
+    func image(_ path: String) async throws -> NSImage {
+        if let hit = cache.object(forKey: path as NSString) { return hit }
+        let data = try await API.data(path)
+        guard let image = NSImage(data: data) else { throw ServiceError(message: "Photo unavailable") }
+        cache.setObject(image, forKey: path as NSString)
+        return image
+    }
+}
 @MainActor final class Preview: ObservableObject {
     @Published var player: AVPlayer?
     @Published var loading = false
