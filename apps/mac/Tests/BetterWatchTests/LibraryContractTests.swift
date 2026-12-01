@@ -29,5 +29,19 @@ final class LibraryContractTests: XCTestCase {
                 else { XCTAssertTrue(allowed.contains(try XCTUnwrap(picked).id), row["name"] as! String) }
             }
         }
+        for row in fixture["folderBrowser"] as! [[String: Any]] {
+            let titles = row["titles"] as? [String: String] ?? [:]
+            let scope = try row["movies"].map { try JSONDecoder().decode([Movie].self, from: JSONSerialization.data(withJSONObject: $0)) } ?? movies
+            let options = (row["search"] as? String).map { FolderBrowser.matching($0, under: row["root"] as! String, in: scope, titles: titles) } ?? FolderBrowser.children(of: row["parent"] as! String, root: row["root"] as! String, in: scope, titles: titles)
+            if let current = row["current"] as? String { XCTAssertEqual(FolderBrowser.level(current, root: row["root"] as! String, in: scope), row["expectedLevel"] as? String, row["name"] as! String) }
+            for (folder, home) in row["homes"] as? [String: String] ?? [:] { XCTAssertEqual(FolderBrowser.home(of: folder, root: row["root"] as! String, in: scope), home, row["name"] as! String) }
+            if let names = row["expectedNames"] as? [String] { XCTAssertEqual(options.map(\.name), names, row["name"] as! String) }
+            let expected = (row["expected"] as! [[Any]]).map { "\($0[0])|\($0[1])|\($0[2] as! Bool)" }
+            XCTAssertEqual(options.map { "\($0.path)|\($0.count)|\($0.nested)" }, expected, row["name"] as! String)
+        }
+        let artists = ArtistIndex(movies)
+        for row in fixture["artistIndex"] as! [[String: Any]] {
+            XCTAssertEqual(artists.visible(row["search"] as! String), row["expected"] as! [String])
+        }
     }
 }

@@ -20,6 +20,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -92,7 +93,7 @@ private fun Sidebar(model: LibraryModel, settings: () -> Unit, close: () -> Unit
                 Icon(icon, null, Modifier.size(19.dp)); Spacer(Modifier.width(12.dp)); Text(list.label, Modifier.weight(1f))
             }
         }
-        item { TextButton(onClick = { model.artistsVisible = true; close() }) { Icon(Icons.Outlined.People, null, Modifier.size(19.dp)); Spacer(Modifier.width(12.dp)); Text("Artists") } }
+        item { TextButton(onClick = { model.artistsVisible = true; close() }, colors = ButtonDefaults.textButtonColors(contentColor = if (model.artistsVisible) Coral else Color.White)) { Icon(Icons.Outlined.People, null, Modifier.size(19.dp)); Spacer(Modifier.width(12.dp)); Text("Artists") } }
         item { HorizontalDivider(Modifier.padding(vertical = 14.dp)); Text("Folders", Modifier.padding(8.dp), color = Color.Gray, fontSize = 12.sp) }
         items(folders.entries.toList(), key = { it.key }) { entry ->
             TextButton(onClick = { model.chooseFolder(entry.key); close() }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Outlined.Folder, null, Modifier.size(19.dp)); Spacer(Modifier.width(12.dp)); Text(entry.key, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis); Text("${entry.value}", fontSize = 12.sp, color = Color.Gray) }
@@ -106,44 +107,37 @@ private fun Library(model: LibraryModel, results: LibraryResults, modifier: Modi
     val movies = model.movies; val marks = model.marks; val search = model.search; val folder = model.folder; val subfolder = model.subfolder; val artist = model.artist; val categories = model.category; val list = model.list; val sort = model.sort
     val filtered = results.movies
     val availableCategories = results.categories
-    val artists = remember(movies) { movies.flatMap { it.artists }.distinct().sorted() }
-    var categoryMenu by remember { mutableStateOf(false) }; var sortMenu by remember { mutableStateOf(false) }; var folderMenu by remember { mutableStateOf(false) }
+    var categoryMenu by remember { mutableStateOf(false) }; var sortMenu by remember { mutableStateOf(false) }; var folderPicker by remember { mutableStateOf(false) }
     Column(modifier) {
         Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = menu) { Icon(Icons.Outlined.Menu, "Library menu") }
-            Text(if (model.artistsVisible) "Artists" else artist.ifEmpty { folder.ifEmpty { list.label } }, Modifier.weight(1f), fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("${filtered.size} films", Modifier.padding(end = 12.dp), color = Color.Gray, fontSize = 12.sp)
+            Text(if (model.artistsVisible) (if (folder.isEmpty()) "Artists" else "Artists in $folder") else if (artist.isEmpty()) folder.ifEmpty { list.label } else if (folder.isEmpty()) artist else "$artist in $folder", Modifier.weight(1f), fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (!model.artistsVisible && artist.isNotEmpty()) IconButton(onClick = { model.artist = "" }, modifier = Modifier.testTag("clear-artist")) { Icon(Icons.Outlined.Close, "Clear $artist") }
+            Text(if (model.artistsVisible) "${model.artists.visible(model.artistSearch).size} artists" else "${filtered.size} films", Modifier.padding(end = 12.dp), color = Color.Gray, fontSize = 12.sp)
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedTextField(if (model.artistsVisible) model.artistSearch else model.search, { if (model.artistsVisible) model.artistSearch = it else model.search = it }, Modifier.weight(1f).testTag("film-search"), singleLine = true, placeholder = { Text(if (model.artistsVisible) "Search artists" else "Search films", maxLines = 1) }, leadingIcon = { Icon(Icons.Outlined.Search, null) })
+            OutlinedTextField(if (model.artistsVisible) model.artistSearch else model.search, { if (model.artistsVisible) model.artistSearch = it else model.search = it }, Modifier.weight(1f).testTag("film-search"), singleLine = true, placeholder = { Text(if (model.artistsVisible) "Search artists" else "Search films, cast, categories", maxLines = 1) }, leadingIcon = { Icon(Icons.Outlined.Search, null) })
             if (!model.artistsVisible) TextButton(onClick = { model.pick(filtered) }, enabled = results.ready && filtered.any { marks[it.id]?.watched != true }, modifier = Modifier.testTag("pick-film")) {
                 Icon(Icons.Outlined.Shuffle, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Pick for me", fontSize = 12.sp)
             }
         }
         if (model.artistsVisible) {
             LazyColumn(Modifier.fillMaxSize().padding(20.dp)) {
-                items(artists.filter { model.artistSearch.isEmpty() || it.contains(model.artistSearch, true) }, key = { it }) { name -> TextButton(onClick = { model.chooseArtist(name) }, modifier = Modifier.fillMaxWidth()) { Text(name, Modifier.weight(1f)); Icon(Icons.Outlined.ChevronRight, null) } }
+                items(model.artists.visible(model.artistSearch), key = { it }) { name -> TextButton(onClick = { model.chooseArtist(name) }, modifier = Modifier.fillMaxWidth()) { Text(name, Modifier.weight(1f)); Text("${model.artists.counts[name] ?: 0}", color = Color.Gray, fontSize = 12.sp); Icon(Icons.Outlined.ChevronRight, null) } }
             }
         } else {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box {
-                    TextButton(onClick = { categoryMenu = true }) { Text(if (categories.isEmpty()) "All categories" else "${categories.size} categories", fontSize = 12.sp) }
-                    DropdownMenu(categoryMenu, { categoryMenu = false }) {
-                        DropdownMenuItem(text = { Text("All categories") }, onClick = { model.category = emptySet(); categoryMenu = false })
-                        availableCategories.forEach { (key, name) -> DropdownMenuItem(text = { Text((if (key in categories) "✓ " else "") + name) }, onClick = { model.category = if (key in categories) categories - key else categories + key }) }
-                    }
+                TextButton(onClick = { categoryMenu = true }, modifier = Modifier.widthIn(max = 180.dp).testTag("category-picker")) { Text(categoryLabel(categories, availableCategories), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                if (categoryMenu) CategoryPicker(model, availableCategories) { categoryMenu = false }
+                if (folder.isNotEmpty()) TextButton(onClick = { folderPicker = true }, modifier = Modifier.widthIn(max = 180.dp).testTag("subfolder-picker")) {
+                    Icon(Icons.Outlined.Folder, "Subfolders", Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
+                    Text(if (subfolder.isEmpty()) "All Subfolders" else folderLeaf(subfolder, model.folderTitles), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                if (folder.isNotEmpty()) Box {
-                    TextButton(onClick = { folderMenu = true }) { Icon(Icons.Outlined.Folder, "Subfolders", Modifier.size(20.dp)) }
-                    DropdownMenu(folderMenu, { folderMenu = false }) {
-                        DropdownMenuItem(text = { Text("All Subfolders") }, onClick = { model.subfolder = ""; folderMenu = false })
-                        model.directories.filter { it.startsWith("$folder/") }.forEach { name -> DropdownMenuItem(text = { Text(name.removePrefix("$folder/")) }, onClick = { model.subfolder = name; folderMenu = false }) }
-                    }
-                }
+                if (folderPicker) FolderPicker(model, results.folderScope) { folderPicker = false }
                 Spacer(Modifier.weight(1f))
                 Box {
                     TextButton(onClick = { sortMenu = true }) { Text(sort.label, fontSize = 12.sp); Icon(Icons.Outlined.SwapVert, null, Modifier.size(18.dp)) }
-                    DropdownMenu(sortMenu, { sortMenu = false }) { Sort.entries.forEach { value -> DropdownMenuItem(text = { Text(value.label) }, onClick = { model.sort = value; sortMenu = false }) } }
+                    DropdownMenu(sortMenu, { sortMenu = false }) { Sort.entries.filter { filtered.any { m -> m.release.isNotEmpty() } || it !in listOf(Sort.RELEASE_NEW, Sort.RELEASE_OLD) || it == sort }.forEach { value -> DropdownMenuItem(text = { Text(value.label) }, onClick = { model.sort = value; sortMenu = false }) } }
                 }
             }
             HorizontalDivider()
@@ -155,6 +149,75 @@ private fun Library(model: LibraryModel, results: LibraryResults, modifier: Modi
                     LazyVerticalGrid(GridCells.Fixed(columns), contentPadding = PaddingValues(20.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(24.dp), modifier = Modifier.testTag("film-grid")) {
                         items(filtered, key = { it.id }) { movie -> FilmTile(model, movie, marks[movie.id] ?: Marks()) }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CategoryPicker(model: LibraryModel, options: List<CategoryOption>, close: () -> Unit) {
+    var search by remember { mutableStateOf("") }
+    Dialog(onDismissRequest = close) {
+        Surface(Modifier.fillMaxWidth().fillMaxHeight(0.8f), color = MaterialTheme.colorScheme.surface, shape = MaterialTheme.shapes.medium) {
+            Column(Modifier.padding(16.dp)) {
+                OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth().testTag("category-search"), singleLine = true, placeholder = { Text("Find a category") }, leadingIcon = { Icon(Icons.Outlined.Search, null) })
+                LazyColumn(Modifier.weight(1f)) {
+                    items(options.filter { search.isBlank() || it.name.contains(search.trim(), true) }, key = { it.key }) { option ->
+                        val on = option.key in model.category
+                        Row(Modifier.fillMaxWidth().clickable { model.category = if (on) model.category - option.key else model.category + option.key }.padding(vertical = 12.dp, horizontal = 4.dp).testTag("category-${option.key}"), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.Check, null, Modifier.size(18.dp).alpha(if (on) 1f else 0f), tint = Coral); Spacer(Modifier.width(10.dp))
+                            Text(option.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${option.count}", color = Color.Gray, fontSize = 12.sp)
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth()) {
+                    TextButton(onClick = { model.category = emptySet() }, enabled = model.category.isNotEmpty()) { Text("Clear") }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = close) { Text("Done") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FolderPicker(model: LibraryModel, scope: List<Movie>, close: () -> Unit) {
+    var search by remember { mutableStateOf("") }
+    val root = model.folder; val current = model.subfolder
+    val level = remember(scope, root, current) { folderLevel(current, root, scope) }
+    val options = remember(scope, root, level, search, model.folderTitles) {
+        if (search.isBlank()) childFolders(level, root, scope, model.folderTitles) else matchingFolders(search, root, scope, model.folderTitles)
+    }
+    Dialog(onDismissRequest = close) {
+        Surface(Modifier.fillMaxWidth().fillMaxHeight(0.8f), color = MaterialTheme.colorScheme.surface, shape = MaterialTheme.shapes.medium) {
+            Column(Modifier.padding(16.dp)) {
+                OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth().testTag("folder-search"), singleLine = true, placeholder = { Text("Find a folder") }, leadingIcon = { Icon(Icons.Outlined.Search, null) })
+                if (search.isBlank() && level != root) {
+                    TextButton(onClick = { model.subfolder = parentFolder(level, root) }, modifier = Modifier.testTag("subfolder-up")) {
+                        Icon(Icons.Outlined.ArrowBack, "Up"); Spacer(Modifier.width(8.dp)); Text(parentFolder(level, root).let { if (it.isEmpty()) root else folderDisplay(it, root, model.folderTitles) }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Row(Modifier.fillMaxWidth().clickable { model.subfolder = level; close() }.padding(vertical = 12.dp, horizontal = 4.dp).testTag("subfolder-show-all"), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Show all in ${folderLeaf(level, model.folderTitles)}", Modifier.weight(1f), color = if (level == current) Coral else Color.Unspecified, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${scope.count { it.folder == level || it.folder.startsWith("$level/") }}", color = Color.Gray, fontSize = 12.sp)
+                        Spacer(Modifier.width(18.dp))
+                    }
+                }
+                LazyColumn(Modifier.weight(1f)) {
+                    items(options, key = { it.path }) { option ->
+                        Row(Modifier.fillMaxWidth().clickable { model.subfolder = option.path; search = ""; if (!option.nested) close() }.padding(vertical = 12.dp, horizontal = 4.dp).testTag("folder-${option.name}"), verticalAlignment = Alignment.CenterVertically) {
+                            Text(option.name, Modifier.weight(1f), color = if (option.path == current) Coral else Color.Unspecified, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${option.count}", color = Color.Gray, fontSize = 12.sp)
+                            Icon(Icons.Outlined.ChevronRight, null, Modifier.size(18.dp).alpha(if (option.nested) 1f else 0f), tint = Color.Gray)
+                        }
+                    }
+                }
+                if (options.isEmpty()) Text(if (search.isBlank()) "No subfolders" else "No matching folders", Modifier.padding(8.dp), color = Color.Gray)
+                Row(Modifier.fillMaxWidth()) {
+                    TextButton(onClick = { model.subfolder = ""; close() }, enabled = current.isNotEmpty(), modifier = Modifier.testTag("all-subfolders")) { Text("All Subfolders") }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = close) { Text("Done") }
                 }
             }
         }
@@ -180,7 +243,7 @@ private fun FilmTile(model: LibraryModel, movie: Movie, marks: Marks) {
         Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             if (marks.favorite) Icon(Icons.Outlined.Favorite, "Favorite", Modifier.size(13.dp), tint = Coral)
             if (marks.watched) Icon(Icons.Outlined.CheckCircle, "Watched", Modifier.size(13.dp), tint = Coral)
-            Text(progress?.remaining ?: listOf(movie.folder.removePrefix(model.folder).trimStart('/'), movie.release.take(4)).filter { it.isNotEmpty() }.joinToString(" · "), fontSize = 11.sp, color = Color.Gray, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(progress?.remaining ?: movie.byline(model.folder, model.folderTitles), fontSize = 11.sp, color = Color.Gray, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -224,6 +287,24 @@ private fun QuickLook(model: LibraryModel, movie: Movie, candidates: List<Movie>
                     if (previewError) Text("Preview unavailable. You can still play the film.", color = Color.Gray, fontSize = 12.sp)
                     Text(movie.displayTitle, fontSize = 23.sp, fontWeight = FontWeight.Bold)
                     Text(movie.facts, color = Color.Gray, fontSize = 13.sp)
+                    movie.folder.removePrefix(model.folder).trimStart('/').takeIf { it.isNotEmpty() }?.let { location ->
+                        Row(Modifier.clickable { model.showFolder(movie) }.padding(vertical = 10.dp).testTag("film-folder"), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.Folder, null, Modifier.size(16.dp), tint = Color.Gray); Spacer(Modifier.width(6.dp))
+                            Text(folderDisplay(model.folderHome(movie), model.folder, model.folderTitles), color = Color.LightGray, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    if (movie.artists.isNotEmpty()) FlowRow(verticalArrangement = Arrangement.Center) {
+                        movie.artists.forEachIndexed { index, name ->
+                            Text(name, Modifier.clickable { model.chooseCast(name) }.padding(vertical = 10.dp).testTag("cast-$index"), color = Coral, fontSize = 14.sp)
+                            if (index < movie.artists.lastIndex) Text(", ", Modifier.padding(vertical = 10.dp), color = Color.Gray, fontSize = 14.sp)
+                        }
+                    }
+                    if (movie.categories.isNotEmpty()) FlowRow {
+                        movie.categories.forEachIndexed { index, name ->
+                            Text(name, Modifier.clickable { model.chooseCategory(name) }.padding(vertical = 10.dp).testTag("category-$index"), color = Color.LightGray, fontSize = 13.sp)
+                            if (index < movie.categories.lastIndex) Text(", ", Modifier.padding(vertical = 10.dp), color = Color.Gray, fontSize = 13.sp)
+                        }
+                    }
                     Button(onClick = { preview.pause(); play() }, modifier = Modifier.fillMaxWidth().testTag("play-film"), shape = MaterialTheme.shapes.small) { Icon(Icons.Outlined.PlayArrow, null); Text(if (model.position(movie.id) > 0) "Resume ${timestamp(model.position(movie.id))}" else "Play") }
                     if (model.picking) {
                         TextButton(onClick = { model.pick(candidates) }, enabled = candidates.any { model.marks[it.id]?.watched != true }, modifier = Modifier.testTag("pick-again")) { Icon(Icons.Outlined.Shuffle, null); Text("Pick again") }

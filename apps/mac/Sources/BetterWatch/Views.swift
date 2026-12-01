@@ -7,6 +7,8 @@ struct RootView: View {
     @EnvironmentObject var store: Store
     @State private var categoriesOpen = false
     @State private var categorySearch = ""
+    @State private var subfolderOpen = false
+    @State private var folderSearch = ""
     @FocusState private var searchFocused: Bool
     @FocusState private var pickFocused: Bool
     @State private var isFullscreen = false
@@ -175,12 +177,16 @@ struct RootView: View {
     private var library: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline) {
-                Text(store.showArtists ? "Artists" : store.heading).font(.system(size: 26, weight: .bold)).lineLimit(1)
+                Text(store.showArtists ? (store.query.folder.isEmpty ? "Artists" : "Artists in \(store.query.folder)") : store.heading).font(.system(size: 26, weight: .bold)).lineLimit(1)
+                if !store.showArtists && !store.query.artist.isEmpty {
+                    if !store.query.folder.isEmpty { Text("in \(store.query.folder)").font(.title3).foregroundStyle(.secondary).lineLimit(1) }
+                    Button { store.query.artist = "" } label: { Image(systemName: "xmark.circle.fill").font(.title3) }.buttonStyle(.plain).foregroundStyle(.secondary).help("Show all films").accessibilityLabel("Clear \(store.query.artist)")
+                }
                 Spacer()
                 if !store.showArtists {
                     Button("Pick for me", systemImage: "shuffle") { store.pick() }.disabled(!store.canPick).focused($pickFocused)
                 }
-                Text("\(store.showArtists ? store.artists.count : store.filtered.count) \(store.showArtists ? "artists" : "films")").foregroundStyle(.secondary).font(.callout).monospacedDigit()
+                Text("\(store.showArtists ? store.artistIndex.visible(store.artistSearch).count : store.filtered.count) \(store.showArtists ? "artists" : "films")").foregroundStyle(.secondary).font(.callout).monospacedDigit()
             }.padding(.horizontal, 24).padding(.top, 20).padding(.bottom, 15)
             if store.showArtists { artistBrowser } else {
                 filters
@@ -192,23 +198,22 @@ struct RootView: View {
     }
     private var filters: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if !store.query.folder.isEmpty {
-                Picker("Subfolder", selection: $store.query.subfolder) {
-                    Text("All Subfolders").tag("")
-                    ForEach(store.directories.filter { $0.hasPrefix(store.query.folder + "/") }, id: \.self) { folder in Text(String(folder.dropFirst(store.query.folder.count+1))).tag(folder) }
-                }.frame(maxWidth: 430, alignment: .leading)
-            }
             HStack(alignment: .bottom, spacing: 14) {
                 VStack(alignment: .leading, spacing: 5) {
                     Text("Search").font(.caption).foregroundStyle(.secondary)
-                    TextField("Search films", text: $store.query.search).textFieldStyle(.roundedBorder).focused($searchFocused).accessibilityLabel("Search films")
+                    TextField("Search films, cast, categories", text: $store.query.search).textFieldStyle(.roundedBorder).focused($searchFocused).accessibilityLabel("Search films")
+                }
+                if !store.query.folder.isEmpty {
+                    Button { subfolderOpen.toggle() } label: {
+                        HStack(spacing: 18) { Text(store.query.subfolder.isEmpty ? "All Subfolders" : FolderBrowser.leaf(store.query.subfolder, titles: store.folderTitles)).lineLimit(1).frame(maxWidth: 220, alignment: .leading); Image(systemName: "chevron.down").font(.caption) }
+                    }.popover(isPresented: $subfolderOpen, arrowEdge: .bottom) { subfolderPicker }.onChange(of: subfolderOpen) { _, open in if !open { folderSearch = "" } }
                 }
                 Button { categoriesOpen.toggle() } label: {
-                    HStack(spacing: 18) { Text(store.query.categories.isEmpty ? "All Categories" : "\(store.query.categories.count) \(store.query.categories.count == 1 ? "Category" : "Categories")"); Image(systemName: "chevron.down").font(.caption) }
-                }.popover(isPresented: $categoriesOpen, arrowEdge: .bottom) { categoryPicker }
+                    HStack(spacing: 18) { Text(FilmQuery.categoryLabel(store.query.categories, options: store.categoryOptions)).lineLimit(1); Image(systemName: "chevron.down").font(.caption) }
+                }.popover(isPresented: $categoriesOpen, arrowEdge: .bottom) { categoryPicker }.onChange(of: categoriesOpen) { _, open in if !open { categorySearch = "" } }
                 VStack(alignment: .leading, spacing: 5) {
                     Text("Sort").font(.caption).foregroundStyle(.secondary)
-                    Picker("Sort", selection: $store.query.sort) { ForEach(Sort.allCases) { Text($0.rawValue).tag($0) } }.labelsHidden().frame(width: 155)
+                    Picker("Sort", selection: $store.query.sort) { ForEach(Sort.available(for: store.filtered, keeping: store.query.sort)) { Text($0.rawValue).tag($0) } }.labelsHidden().frame(width: 155)
                 }
                 if store.query.list != .all { Text(store.query.list.rawValue).font(.callout).foregroundStyle(accent) }
             }.controlSize(.large)
@@ -230,12 +235,47 @@ struct RootView: View {
             }
         }.padding(16).frame(width: 310, height: 380)
     }
+    private var subfolderPicker: some View {
+        let root = store.query.folder, current = store.query.subfolder
+        let level = FolderBrowser.level(current, root: root, in: store.folderScope)
+        let options = folderSearch.isEmpty ? FolderBrowser.children(of: level, root: root, in: store.folderScope, titles: store.folderTitles) : FolderBrowser.matching(folderSearch, under: root, in: store.folderScope, titles: store.folderTitles)
+        return VStack(alignment: .leading, spacing: 12) {
+            TextField("Find a folder", text: $folderSearch).textFieldStyle(.roundedBorder)
+            HStack {
+                if folderSearch.isEmpty && level != root {
+                    Button { store.query.subfolder = FolderBrowser.parent(of: level, root: root) } label: {
+                        Label(FolderBrowser.backLabel(level, root: root, titles: store.folderTitles), systemImage: "chevron.left").font(.headline).lineLimit(1)
+                    }.buttonStyle(.plain)
+                } else { Text(folderSearch.isEmpty ? "Subfolders" : "Matching folders").font(.headline) }
+                Spacer()
+                Button("All Subfolders") { store.query.subfolder = ""; folderSearch = ""; subfolderOpen = false }.disabled(current.isEmpty)
+            }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    if folderSearch.isEmpty && level != root {
+                        Button { store.query.subfolder = level; subfolderOpen = false } label: {
+                            HStack { Text("Show all in \(FolderBrowser.leaf(level, titles: store.folderTitles))").lineLimit(1).foregroundStyle(level == current ? accent : .primary); Spacer(); Text("\(FolderBrowser.count(in: level, movies: store.folderScope))").font(.caption).foregroundStyle(.secondary).monospacedDigit(); Image(systemName: "chevron.right").font(.caption).opacity(0) }.contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                    }
+                    ForEach(options) { option in
+                        Button {
+                            store.query.subfolder = option.path; folderSearch = ""
+                            if !option.nested { subfolderOpen = false }
+                        } label: {
+                            HStack { Text(option.name).lineLimit(1).foregroundStyle(option.path == current ? accent : .primary); Spacer(); Text("\(option.count)").font(.caption).foregroundStyle(.secondary).monospacedDigit(); Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary).opacity(option.nested ? 1 : 0) }.contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                    }
+                    if options.isEmpty { Text(folderSearch.isEmpty ? "No subfolders" : "No matching folders").foregroundStyle(.secondary) }
+                }.padding(3)
+            }
+        }.padding(16).frame(width: 340, height: 420)
+    }
     private var artistBrowser: some View {
         VStack {
             TextField("Search artists", text: $store.artistSearch).textFieldStyle(.roundedBorder).padding(.horizontal,24)
-            List(store.artists.filter { store.artistSearch.isEmpty || $0.localizedStandardContains(store.artistSearch) }, id: \.self) { artist in
-                Button { store.query = FilmQuery(artist: artist); store.showArtists = false } label: {
-                    HStack { Text(artist); Spacer(); Text("\(store.movies.lazy.filter { ($0.artists ?? []).contains(artist) }.count)").foregroundStyle(.secondary); Image(systemName: "chevron.right").foregroundStyle(.secondary) }.padding(.vertical, 5)
+            List(store.artistIndex.visible(store.artistSearch), id: \.self) { artist in
+                Button { store.chooseArtist(artist) } label: {
+                    HStack { Text(artist); Spacer(); Text("\(store.artistIndex.counts[artist, default: 0])").foregroundStyle(.secondary); Image(systemName: "chevron.right").foregroundStyle(.secondary) }.padding(.vertical, 5)
                 }.buttonStyle(.plain)
             }
         }
@@ -437,8 +477,20 @@ struct QuickLook: View {
                             Text(movie.displayTitle).font(.system(size:27,weight:.bold)).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
                             Text(movie.facts).foregroundStyle(.secondary)
                             let location = movie.location(in:store.query.folder)
-                            if !location.isEmpty && !(movie.categories ?? []).contains(location) { Text(location).font(.callout).foregroundStyle(.secondary) }
-                            if let tags = movie.categories, !tags.isEmpty { FlowTags(tags:tags) }
+                            if !location.isEmpty && !(movie.categories ?? []).contains(location) {
+                                Button { store.showFolder(of: movie) } label: { Label(FolderBrowser.display(store.folderHome(of: movie), from: store.query.folder, titles: store.folderTitles), systemImage: "folder") }.buttonStyle(.plain).font(.callout).foregroundStyle(.secondary).help("Show this folder")
+                            }
+                            if let cast = movie.artists, !cast.isEmpty {
+                                TagLayout(spacing:0) {
+                                    ForEach(Array(cast.enumerated()),id:\.offset) { index,name in
+                                        HStack(spacing:0) {
+                                            Button(name) { store.chooseCast(name) }.buttonStyle(.plain).foregroundStyle(accent).help("Show \(name)'s films")
+                                            if index < cast.count-1 { Text(", ").foregroundStyle(.secondary) }
+                                        }
+                                    }
+                                }
+                            }
+                            if let tags = movie.categories, !tags.isEmpty { FlowTags(tags:tags) { store.chooseCategory($0) } }
                             Button { preview.stop(); store.play(movie) } label: { Label(ResumePosition.validStart(store.positions[movie.id]) > 0 ? "Resume " + timestamp(Int(ResumePosition.validStart(store.positions[movie.id]))) : "Play Film",systemImage:"play.fill").fontWeight(.semibold).padding(.horizontal,8).padding(.vertical,4) }.buttonStyle(.plain).padding(.horizontal,12).padding(.vertical,7).background(Color.white,in:RoundedRectangle(cornerRadius:6)).foregroundStyle(.black)
                             if store.picking {
                                 Button("Pick again", systemImage: "shuffle") { store.pick() }.disabled(!store.canPick)
@@ -491,7 +543,17 @@ struct NativePlayer: NSViewRepresentable {
 }
 struct FlowTags: View {
     let tags:[String]
-    var body:some View { TagLayout(spacing:6) { ForEach(tags,id:\.self) { Text($0).font(.caption).padding(.horizontal,10).padding(.vertical,5).background(.white.opacity(0.08),in:Capsule()).overlay(Capsule().stroke(.white.opacity(0.15),lineWidth:1)) } } }
+    let choose:(String) -> Void
+    var body:some View {
+        TagLayout(spacing:0) {
+            ForEach(Array(tags.enumerated()),id:\.offset) { index,tag in
+                HStack(spacing:0) {
+                    Button(tag) { choose(tag) }.buttonStyle(.plain).help("Show \(tag) films")
+                    if index < tags.count-1 { Text(", ").foregroundStyle(.secondary) }
+                }
+            }
+        }.font(.callout).foregroundStyle(.secondary)
+    }
 }
 struct TagLayout: Layout {
     let spacing:CGFloat

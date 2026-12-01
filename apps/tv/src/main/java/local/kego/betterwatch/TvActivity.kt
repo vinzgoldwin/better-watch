@@ -8,6 +8,8 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.*
@@ -69,7 +71,7 @@ class TvActivity : ComponentActivity() {
 /** One focus treatment for every remote action, including marks and dialog rows. */
 @Composable
 internal fun TvAction(label: String, onClick: () -> Unit, modifier: Modifier = Modifier,
-    selected: Boolean = false, icon: ImageVector? = null, enabled: Boolean = true) {
+    selected: Boolean = false, icon: ImageVector? = null, enabled: Boolean = true, trailing: String? = null) {
     var focused by remember { mutableStateOf(false) }
     Row(modifier.onFocusChanged { focused = it.isFocused }
         .background(if (focused) Color(0xFF3D3232) else Color.Transparent)
@@ -79,8 +81,9 @@ internal fun TvAction(label: String, onClick: () -> Unit, modifier: Modifier = M
         .padding(horizontal = 12.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         icon?.let { Icon(it, null, Modifier.size(22.dp), tint = if (focused || selected) Coral else Color.White) }
-        Text((if (selected) "✓ " else "") + label, color = if (!enabled) TvSecondary else if (focused || selected) Coral else Color.White,
+        Text((if (selected) "✓ " else "") + label, if (trailing != null) Modifier.weight(1f) else Modifier, color = if (!enabled) TvSecondary else if (focused || selected) Coral else Color.White,
             fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        trailing?.let { Text(it, color = TvSecondary, fontSize = 14.sp) }
     }
 }
 
@@ -100,7 +103,7 @@ internal fun TvApp(model: LibraryModel) {
                 if (fromStart) model.save(movie.id, 0.0, movie.duration)
                 model.selected = null; model.playing = movie
             }
-            else -> TvLibrary(model, films, results.ready, results.categories, grid, sidebar, focusedMovie, { focusedMovie = it }, { settings = true })
+            else -> TvLibrary(model, films, results.ready, results.categories, results.folderScope, grid, sidebar, focusedMovie, { focusedMovie = it }, { settings = true })
         }
     }
     if (settings) TvServerSettings(model) { settings = false }
@@ -117,7 +120,7 @@ internal fun TvApp(model: LibraryModel) {
 }
 
 @Composable
-private fun TvLibrary(model: LibraryModel, films: List<Movie>, ready: Boolean, categories: List<Pair<String, String>>, grid: LazyGridState, sidebar: FocusRequester,
+private fun TvLibrary(model: LibraryModel, films: List<Movie>, ready: Boolean, categories: List<CategoryOption>, folderScope: List<Movie>, grid: LazyGridState, sidebar: FocusRequester,
     focusedId: String?, rememberFocus: (String) -> Unit, settings: () -> Unit) {
     val focusFilm = remember { FocusRequester() }
     val searchFocus = remember { FocusRequester() }
@@ -126,6 +129,7 @@ private fun TvLibrary(model: LibraryModel, films: List<Movie>, ready: Boolean, c
     var sideFocused by remember { mutableStateOf(false) }
     var panel by remember { mutableStateOf<String?>(null) }
     var focusGeneration by remember { mutableIntStateOf(0) }
+    var folderQuery by remember { mutableStateOf("") }
     val sideList = rememberLazyListState()
     val scope = rememberCoroutineScope()
     fun focusSidebar() {
@@ -137,7 +141,6 @@ private fun TvLibrary(model: LibraryModel, films: List<Movie>, ready: Boolean, c
         }
     }
     val folders = remember(model.movies) { model.movies.map { it.topFolder }.distinct().sorted() }
-    val artists = remember(model.movies) { model.movies.flatMap { it.artists }.distinct().sorted() }
     val chosen = films.firstOrNull { it.id == focusedId } ?: films.firstOrNull()
     // Retain the lazy-grid state and stable movie ID across details and playback.
     // Filter updates return to a real item even if a removed favorite disappeared.
@@ -167,7 +170,7 @@ private fun TvLibrary(model: LibraryModel, films: List<Movie>, ready: Boolean, c
                     .focusProperties { right = if (films.isEmpty() || model.artistsVisible) searchFocus else focusFilm }
                     .testTag("tv-nav-${list.name}"), selected = model.list == list && model.folder.isEmpty() && !model.artistsVisible)
             }
-            item { TvAction("Artists", { model.artistsVisible = true }, Modifier.fillMaxWidth(), selected = model.artistsVisible) }
+            item { TvAction("Artists", { model.artistsVisible = true; focusGeneration++ }, Modifier.fillMaxWidth(), selected = model.artistsVisible) }
             item { Text("Folders", Modifier.padding(start = 12.dp, top = 20.dp, bottom = 6.dp), color = TvSecondary, fontSize = 14.sp) }
             items(folders, key = { "folder:$it" }) { folder ->
                 TvAction(folder.ifBlank { "Library root" }, { model.chooseFolder(folder); focusGeneration++ }, Modifier.fillMaxWidth(), selected = model.folder == folder && folder.isNotEmpty())
@@ -177,24 +180,25 @@ private fun TvLibrary(model: LibraryModel, films: List<Movie>, ready: Boolean, c
         }
         Column(Modifier.weight(1f).fillMaxHeight().padding(start = 26.dp)) {
             Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(if (model.artistsVisible) "Artists" else model.artist.ifEmpty { model.folder.ifEmpty { model.list.label } },
+                Text(if (model.artistsVisible) (if (model.folder.isEmpty()) "Artists" else "Artists in ${model.folder}") else if (model.artist.isEmpty()) model.folder.ifEmpty { model.list.label } else if (model.folder.isEmpty()) model.artist else "${model.artist} in ${model.folder}",
                     Modifier.weight(1f), fontSize = 28.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("${films.size} films", color = TvSecondary, fontSize = 14.sp)
+                Text(if (model.artistsVisible) "${model.artists.visible(model.artistSearch).size} artists" else "${films.size} films", color = TvSecondary, fontSize = 14.sp)
                 if (!model.artistsVisible) TvAction("Pick for me", { model.pick(films) }, Modifier.padding(start = 16.dp).focusRequester(pickFocus).testTag("tv-pick"), icon = Icons.Outlined.Shuffle, enabled = canPick)
             }
             Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 TvAction((if (model.artistsVisible) model.artistSearch else model.search).ifBlank { if (model.artistsVisible) "Search artists" else "Search films" }, { panel = "search" },
                     Modifier.weight(1f).focusRequester(searchFocus).testTag("tv-search"), icon = Icons.Outlined.Search)
                 if (!model.artistsVisible) {
-                    TvAction(if (model.category.isEmpty()) "All categories" else "${model.category.size} categories", { panel = "categories" }, Modifier.testTag("tv-categories"))
+                    TvAction(categoryLabel(model.category, categories), { panel = "categories" }, Modifier.testTag("tv-categories"))
                     TvAction(model.sort.label, { panel = "sort" }, Modifier.testTag("tv-sort"))
-                    if (model.folder.isNotEmpty()) TvAction("Subfolders", { panel = "folders" })
+                    if (model.folder.isNotEmpty()) TvAction(if (model.subfolder.isEmpty()) "Subfolders" else folderLeaf(model.subfolder, model.folderTitles), { panel = "folders" }, Modifier.widthIn(max = 260.dp).testTag("tv-subfolders"))
+                    if (model.artist.isNotEmpty()) TvAction("Clear ${model.artist}", { model.artist = ""; focusGeneration++ }, Modifier.testTag("tv-clear-artist"), icon = Icons.Outlined.Close)
                 }
             }
             if (model.artistsVisible) {
                 LazyColumn(Modifier.weight(1f)) {
-                    items(artists.filter { it.contains(model.artistSearch, true) }, key = { it }) { name ->
-                        TvAction(name, { model.chooseArtist(name); focusGeneration++ }, Modifier.fillMaxWidth())
+                    items(model.artists.visible(model.artistSearch), key = { it }) { name ->
+                        TvAction(name, { model.chooseArtist(name); focusGeneration++ }, Modifier.fillMaxWidth(), trailing = "${model.artists.counts[name] ?: 0}")
                     }
                 }
             } else if (films.isEmpty()) {
@@ -219,7 +223,7 @@ private fun TvLibrary(model: LibraryModel, films: List<Movie>, ready: Boolean, c
                             }
                             Text(movie.displayTitle, Modifier.padding(top = 8.dp), color = if (focused) Coral else Color.White,
                                 fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text(progress?.remaining ?: movie.facts, Modifier.padding(top = 3.dp), color = TvSecondary, fontSize = 12.sp, maxLines = 1)
+                            Text(progress?.remaining ?: movie.byline(model.folder, model.folderTitles).ifEmpty { movie.facts }, Modifier.padding(top = 3.dp), color = TvSecondary, fontSize = 12.sp, maxLines = 1)
                         }
                     }
                 }
@@ -229,7 +233,7 @@ private fun TvLibrary(model: LibraryModel, films: List<Movie>, ready: Boolean, c
                         Text(movie.displayTitle, Modifier.weight(1f), fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(movie.facts, fontSize = 14.sp, color = TvSecondary)
                     }
-                    Text(movie.description.ifBlank { "No description available." }, Modifier.padding(top = 6.dp), fontSize = 14.sp, color = TvSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(movie.description.ifBlank { (movie.artists + movie.categories).joinToString(", ") }, Modifier.padding(top = 6.dp), fontSize = 14.sp, color = TvSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("OK  Details     Back  Collections", Modifier.padding(top = 10.dp), fontSize = 12.sp, color = TvSecondary)
                 }
             }
@@ -237,11 +241,36 @@ private fun TvLibrary(model: LibraryModel, films: List<Movie>, ready: Boolean, c
     }
     when (panel) {
         "search" -> TvInput(if (model.artistsVisible) "Search artists" else "Search films", if (model.artistsVisible) model.artistSearch else model.search, "Search", { panel = null }) { if (model.artistsVisible) model.artistSearch = it else model.search = it; panel = null; focusGeneration++ }
-        "sort" -> TvChoices("Sort", Sort.entries.map { it.name to it.label }, setOf(model.sort.name), { panel = null }) { model.sort = Sort.valueOf(it); panel = null; focusGeneration++ }
-        "categories" -> TvChoices("Categories", listOf("" to "All categories") + categories, model.category, { panel = null }) {
+        "sort" -> TvChoices("Sort", Sort.entries.filter { films.any { m -> m.release.isNotEmpty() } || it !in listOf(Sort.RELEASE_NEW, Sort.RELEASE_OLD) || it == model.sort }.map { it.name to it.label }, setOf(model.sort.name), { panel = null }) { model.sort = Sort.valueOf(it); panel = null; focusGeneration++ }
+        "categories" -> TvChoices("Categories", listOf("" to "All categories") + categories.map { it.key to it.name }, model.category.ifEmpty { setOf("") }, { panel = null }, counts = categories.associate { it.key to it.count }) {
             model.category = if (it.isEmpty()) emptySet() else if (it in model.category) model.category - it else model.category + it
         }
-        "folders" -> TvChoices("Subfolders", listOf("" to "All subfolders") + model.directories.filter { it.startsWith(model.folder + "/") }.map { it to it.removePrefix(model.folder + "/") }, setOf(model.subfolder), { panel = null }) { model.subfolder = it; panel = null; focusGeneration++ }
+        "folders" -> key(model.subfolder) {
+            val current = model.subfolder
+            val level = remember(folderScope, model.folder, current) { folderLevel(current, model.folder, folderScope) }
+            val options = remember(folderScope, level, model.folder, model.folderTitles) { childFolders(level, model.folder, folderScope, model.folderTitles) }
+            val up = (if (level != model.folder) listOf("__here" to "Show all in ${folderLeaf(level, model.folderTitles)}", "__up" to "Back to ${folderLeaf(parentFolder(level, model.folder).ifEmpty { model.folder }, model.folderTitles)}") else emptyList()) +
+                listOf("" to "All subfolders")
+            TvChoices("Subfolders", listOf("__find" to "Find a folder") + up + options.map { it.path to it.name }, setOf(if (current.isNotEmpty() && current == level) "__here" else current), { panel = null },
+                counts = options.associate { it.path to it.count } + ("__here" to folderScope.count { it.folder == level || it.folder.startsWith("$level/") }), initial = if (current.isNotEmpty() && current == level) "__here" else current.takeIf { path -> options.any { it.path == path } } ?: options.firstOrNull()?.path) { value ->
+                val option = options.firstOrNull { it.path == value }
+                when (value) {
+                    "__find" -> panel = "folderSearch"
+                    "__here" -> { model.subfolder = level; panel = null; focusGeneration++ }
+                    "" -> { model.subfolder = ""; panel = null; focusGeneration++ }
+                    "__up" -> model.subfolder = parentFolder(level, model.folder)
+                    else -> { model.subfolder = value; if (option?.nested != true) { panel = null; focusGeneration++ } }
+                }
+            }
+        }
+        "folderSearch" -> TvInput("Find a folder", folderQuery, "Search", { panel = "folders" }) { folderQuery = it; panel = "folderResults" }
+        "folderResults" -> {
+            val matches = remember(folderScope, model.folder, folderQuery, model.folderTitles) { matchingFolders(folderQuery, model.folder, folderScope, model.folderTitles) }
+            TvChoices("Folders matching \"$folderQuery\"", matches.map { it.path to it.name }.ifEmpty { listOf("__find" to "Search again") }, setOf(model.subfolder), { panel = "folders" }, notice = if (matches.isEmpty()) "No matching folders" else null, counts = matches.associate { it.path to it.count }) { value ->
+                if (value == "__find") panel = "folderSearch"
+                else { model.subfolder = value; if (matches.firstOrNull { it.path == value }?.nested == true) panel = "folders" else { panel = null; focusGeneration++ } }
+            }
+        }
     }
 }
 
@@ -277,9 +306,17 @@ private fun TvDetails(model: LibraryModel, movie: Movie, candidates: List<Movie>
         Column(Modifier.weight(1.1f).fillMaxHeight()) {
             Text(movie.displayTitle, fontSize = 30.sp, fontWeight = FontWeight.Bold, maxLines = 3, overflow = TextOverflow.Ellipsis)
             Text(movie.facts, Modifier.padding(vertical = 14.dp), color = TvSecondary, fontSize = 17.sp)
-            TvScrollableText(movie.description.ifBlank { "No description available." } +
-                if (movie.artists.isNotEmpty()) "\n\nArtists\n${movie.artists.joinToString(" · ")}" else "",
-                Modifier.weight(1f).testTag("tv-detail-description"))
+            movie.folder.removePrefix(model.folder).trimStart('/').takeIf { it.isNotEmpty() }?.let { location ->
+                TvAction(folderDisplay(model.folderHome(movie), model.folder, model.folderTitles), { model.showFolder(movie) }, Modifier.testTag("tv-film-folder"), icon = Icons.Outlined.Folder)
+            }
+            if (movie.artists.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
+                itemsIndexed(movie.artists) { index, name -> TvAction(name, { model.chooseCast(name) }, Modifier.testTag("tv-cast-$index"), icon = Icons.Outlined.Person) }
+            }
+            if (movie.categories.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
+                itemsIndexed(movie.categories) { index, name -> TvAction(name, { model.chooseCategory(name) }, Modifier.testTag("tv-category-$index")) }
+            }
+            if (movie.description.isNotBlank()) TvScrollableText(movie.description, Modifier.weight(1f).padding(top = 12.dp).testTag("tv-detail-description"))
+            else Spacer(Modifier.weight(1f))
             Text("Back  Library", Modifier.padding(top = 12.dp), color = TvSecondary, fontSize = 14.sp)
         }
     }
@@ -318,15 +355,19 @@ private fun TvDialog(title: String, close: () -> Unit, alignEnd: Boolean = false
 }
 
 @Composable
-private fun TvChoices(title: String, choices: List<Pair<String, String>>, selected: Set<String>, close: () -> Unit, notice: String? = null, choose: (String) -> Unit) {
+private fun TvChoices(title: String, choices: List<Pair<String, String>>, selected: Set<String>, close: () -> Unit, notice: String? = null,
+    counts: Map<String, Int> = emptyMap(), initial: String? = null, choose: (String) -> Unit) {
+    val start = choices.indexOfFirst { it.first == initial }.coerceAtLeast(0)
+    val list = rememberLazyListState(initialFirstVisibleItemIndex = (start - 3).coerceAtLeast(0))
     val first = remember { FocusRequester() }
+    var focusedFirst by remember { mutableStateOf(false) }
     TvDialog(title, close) {
         notice?.let { Text(it, fontSize = 14.sp, color = TvSecondary) }
-        LazyColumn(Modifier.weight(1f)) {
+        LazyColumn(Modifier.weight(1f), state = list) {
             items(choices.size) { i ->
                 val (value, label) = choices[i]
-                TvAction(label, { choose(value) }, Modifier.fillMaxWidth().then(if (i == 0) Modifier.focusRequester(first) else Modifier).testTag("tv-choice-$value"), selected = value in selected)
-                if (i == 0) LaunchedEffect(Unit) { first.requestFocus() }
+                TvAction(label, { choose(value) }, Modifier.fillMaxWidth().then(if (i == start) Modifier.focusRequester(first) else Modifier).testTag("tv-choice-$value"), selected = value in selected, trailing = counts[value]?.toString())
+                if (i == start && !focusedFirst) LaunchedEffect(Unit) { first.requestFocus(); focusedFirst = true }
             }
         }
         TvAction("Done", close, Modifier.testTag("tv-choices-done"))

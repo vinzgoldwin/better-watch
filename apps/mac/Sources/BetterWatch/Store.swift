@@ -12,7 +12,10 @@ import UniformTypeIdentifiers
     @Published private(set) var picking = false
     @Published var folders: [String] = []
     @Published var directories: [String] = []
-    @Published var artists: [String] = []
+    @Published private(set) var artistIndex = ArtistIndex()
+    @Published private(set) var folderScope: [Movie] = []
+    @Published private(set) var folderTitles: [String: String] = [:]
+    private var artistScope: String?
     @Published var categoryOptions: [(name: String, key: String, count: Int)] = []
     @Published var marks: [String: Mark] = [:]
     @Published var query = FilmQuery() { didSet { updateResults() } }
@@ -89,7 +92,7 @@ import UniformTypeIdentifiers
             SharedLibrary.shared.disconnect()
             try await Remote.stop()
             await Covers.shared.clear()
-            movies = []; filtered = []; folders = []; directories = []; artists = []; categoryOptions = []
+            movies = []; filtered = []; folders = []; directories = []; artistIndex = ArtistIndex(); artistScope = nil; categoryOptions = []
             scanning = false; phase = .stopped; return true
         } catch { phase = .running; self.error = "Could not disconnect: \(error.localizedDescription)"; return false }
     }
@@ -97,14 +100,18 @@ import UniformTypeIdentifiers
         let data = try await API.data("/api/library?artists=1")
         let library = try await Task.detached { try JSONDecoder().decode(Library.self, from: data) }.value
         try Task.checkCancellation()
-        movies = library.movies; directories = library.directories
+        movies = library.movies; directories = library.directories; folderTitles = library.folderTitles ?? [:]
         folders = Array(Set(movies.map(\.topFolder))).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-        artists = Array(Set(movies.flatMap { $0.artists ?? [] })).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        artistScope = nil
         scanning = library.scanning; updateResults()
         await filterTask?.value
         if scanning { pollScan() }
     }
     func updateResults() {
+        if artistScope != query.folder {
+            artistScope = query.folder
+            artistIndex = ArtistIndex(query.folder.isEmpty ? movies : movies.filter { $0.topFolder == query.folder })
+        }
         filtering = true
         let positions = SharedLibrary.shared.positions
         if query.list == .continuing { self.positions = positions }
@@ -113,17 +120,32 @@ import UniformTypeIdentifiers
         filterTask = Task {
             do {
                 try await Task.sleep(for: .milliseconds(120))
-                let result = await Task.detached(priority: .userInitiated) { () -> ([Movie], [(String, String, Int)]) in
+                let result = await Task.detached(priority: .userInitiated) { () -> ([Movie], [(String, String, Int)], [Movie]) in
                     let scope = query.apply(movies, marks: marks, positions: positions, includeCategories: false)
-                    return (scope.filter(query.matchesCategories), FilmQuery.categoryOptions(in: scope))
+                    let films = scope.filter(query.matchesCategories)
+                    return (films, FilmQuery.categoryOptions(in: scope), query.subfolder.isEmpty ? films : query.folderScope(movies, marks: marks, positions: positions))
                 }.value
                 guard !Task.isCancelled, generation == token else { return }
-                filtered = result.0; categoryOptions = result.1; filtering = false
+                filtered = result.0; categoryOptions = result.1; folderScope = result.2; filtering = false
             } catch { }
         }
     }
     func chooseFolder(_ folder: String) { showArtists = false; query.folder = folder; query.subfolder = ""; query.artist = ""; query.categories = [] }
     func chooseList(_ list: SavedList) { showArtists = false; query = FilmQuery(list: list) }
+    func chooseCategory(_ category: String) { selected = nil; picking = false; query.categories = [category.lowercased()]; query.search = ""; query.subfolder = ""; query.artist = "" }
+    func chooseArtist(_ artist: String) {
+        showArtists = false; picking = false
+        if query.folder.isEmpty { query = FilmQuery(artist: artist) }
+        else { query.artist = artist; query.subfolder = ""; query.search = ""; query.categories = [] }
+    }
+    func showFolder(of movie: Movie) {
+        selected = nil; picking = false; showArtists = false
+        let home = folderHome(of: movie)
+        query.folder = movie.topFolder; query.subfolder = home == movie.topFolder ? "" : home
+        query.artist = ""; query.search = ""; query.categories = []
+    }
+    func folderHome(of movie: Movie) -> String { FolderBrowser.home(of: movie.folder, root: movie.topFolder, in: movies) }
+    func chooseCast(_ artist: String) { selected = nil; chooseArtist(artist) }
     var canPick: Bool { !filtering && filtered.contains { marks[$0.id]?.watched != true } }
     func open(_ movie: Movie) { picking = false; selected = movie }
     func pick() {

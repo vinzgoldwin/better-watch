@@ -21,7 +21,8 @@ data class Movie(val id: String, val title: String, val folder: String, val topF
     val height: Int, val description: String, val thumbnail: String,
     val categories: List<String>, val artists: List<String>, val english: Boolean, val relativePath: String = "$folder/$title") {
     val displayTitle = title.replace(Regex("\\s*\\[HD]\\s*$"), "")
-    val facts get() = listOf(release.take(4), if (duration > 0) "${(duration / 60).toInt().coerceAtLeast(1)}m" else "", if (height > 0) "${height}p" else "").filter { it.isNotEmpty() }.joinToString(" · ")
+    fun byline(collection: String, titles: Map<String, String> = emptyMap()) = listOf(artists.joinToString(", ").ifEmpty { if (folder == collection) "" else folderLeaf(folder, titles) }, release.take(4)).filter { it.isNotEmpty() }.joinToString(", ")
+    val facts get() = listOf(release.take(4), if (duration > 0) "${(duration / 60).toInt().coerceAtLeast(1)}m" else "", if (height > 0) "${height}p" else "").filter { it.isNotEmpty() }.joinToString(", ")
     companion object {
         fun parse(j: JSONObject) = Movie(j.getString("id"), j.getString("title"), j.optString("folder"), j.optString("topFolder"),
             j.optDouble("duration", 0.0), j.optDouble("size", 0.0), j.optDouble("modified", 0.0), j.text("releaseDate"), j.optInt("height"), j.text("description"), j.text("thumbnail"),
@@ -51,6 +52,10 @@ class LibraryModel(application: Application) : AndroidViewModel(application) {
     // Only Continue Watching and open details read this state, keeping other grids idle.
     val positions = mutableStateMapOf<String, Position>()
     var directories by mutableStateOf(emptyList<String>()); private set
+    var folderTitles by mutableStateOf(emptyMap<String, String>()); private set
+    private var artistCache: Triple<List<Movie>, String, ArtistIndex>? = null
+    val artists: ArtistIndex get() = artistCache?.takeIf { it.first === movies && it.second == folder }?.third
+        ?: ArtistIndex(if (folder.isEmpty()) movies else movies.filter { it.topFolder == folder }).also { artistCache = Triple(movies, folder, it) }
     var loading by mutableStateOf(false); private set
     var error by mutableStateOf<String?>(null)
     var list by mutableStateOf(SavedList.ALL)
@@ -102,6 +107,7 @@ class LibraryModel(application: Application) : AndroidViewModel(application) {
                 val library = request("/api/library")
                 val parsed = withContext(Dispatchers.Default) { val data = library.getJSONArray("movies"); (0 until data.length()).map { Movie.parse(data.getJSONObject(it)) } }
                 movies = parsed; directories = library.optJSONArray("directories")?.strings() ?: emptyList()
+                folderTitles = library.optJSONObject("folderTitles")?.let { titles -> titles.keys().asSequence().associateWith { titles.getString(it) } } ?: emptyMap()
                 refreshProfile(); subscribe()
             } catch (e: Exception) { if (e is CancellationException) throw e; error = "Could not connect. Check Tailscale and your server." }
             finally { loading = false }
@@ -161,7 +167,19 @@ class LibraryModel(application: Application) : AndroidViewModel(application) {
     }
     fun disconnect() { eventsCall?.cancel(); eventsCall = null; events?.cancel(); events = null }
     fun choose(value: SavedList) { picking = false; list = value; folder = ""; subfolder = ""; artist = ""; category = emptySet(); search = ""; sort = Sort.NAME; artistsVisible = false }
-    fun chooseArtist(value: String) { choose(SavedList.ALL); artist = value }
+    fun chooseArtist(value: String) {
+        if (folder.isEmpty()) choose(SavedList.ALL)
+        picking = false; artistsVisible = false; subfolder = ""; search = ""; category = emptySet(); artist = value
+    }
+    fun chooseCategory(value: String) { selected = null; picking = false; artistsVisible = false; category = setOf(value.lowercase()); search = ""; subfolder = ""; artist = "" }
+    fun showFolder(movie: Movie) {
+        selected = null; picking = false; artistsVisible = false
+        val home = folderHome(movie)
+        folder = movie.topFolder; subfolder = if (home == movie.topFolder) "" else home
+        artist = ""; search = ""; category = emptySet()
+    }
+    fun folderHome(movie: Movie) = folderHome(movie.folder, movie.topFolder, movies)
+    fun chooseCast(value: String) { selected = null; chooseArtist(value) }
     fun chooseFolder(value: String) { picking = false; folder = value; subfolder = ""; artist = ""; category = emptySet(); artistsVisible = false }
     override fun onCleared() { disconnect(); writes.close() }
 }
@@ -176,7 +194,8 @@ fun rememberLibraryResults(model: LibraryModel): LibraryResults {
         delay(120)
         value = withContext(Dispatchers.Default) {
             val scope = query.copy(categories = emptySet()).apply(movies, marks, positions)
-            LibraryResults(scope.filter(query::matchesCategories), categoryOptions(scope), query)
+            val films = scope.filter(query::matchesCategories)
+            LibraryResults(films, categoryOptions(scope), query, folderScope = if (query.subfolder.isEmpty()) films else query.copy(subfolder = "").apply(movies, marks, positions))
         }
     }
     return results.copy(ready = results.query == query)

@@ -38,7 +38,7 @@
     },
     {
       "id": "c",
-      "title": "Caf\u00e9 3",
+      "title": "Café 3",
       "folder": "Collection/Sub/Child",
       "topFolder": "Collection",
       "relativePath": "Collection/Sub/Child/film.mp4",
@@ -67,7 +67,9 @@
         "Comedy"
       ],
       "artists": [
-        "Example Artist"
+        "Example Artist",
+        "Other Artist",
+        "Submarine"
       ]
     },
     {
@@ -128,6 +130,24 @@
       },
       "expected": [
         "c"
+      ]
+    },
+    {
+      "name": "cast search",
+      "query": {
+        "search": "other artist"
+      },
+      "expected": [
+        "d"
+      ]
+    },
+    {
+      "name": "category search",
+      "query": {
+        "search": "comed"
+      },
+      "expected": [
+        "d"
       ]
     },
     {
@@ -446,5 +466,454 @@
       "seconds": 50,
       "duration": 60
     }
-  }
+  },
+  "folderBrowser": [
+    {
+      "name": "next level with counts",
+      "root": "Collection",
+      "parent": "Collection",
+      "expected": [
+        [
+          "Collection/Sub",
+          4,
+          false
+        ],
+        [
+          "Collection/Submarine",
+          1,
+          false
+        ]
+      ]
+    },
+    {
+      "name": "single-film subfolders fold into their parent",
+      "root": "Collection",
+      "parent": "Collection/Sub",
+      "expected": []
+    },
+    {
+      "name": "search skips folded subfolders",
+      "root": "Collection",
+      "search": "child",
+      "expected": []
+    },
+    {
+      "name": "search prefix boundary",
+      "root": "Collection",
+      "search": "marine",
+      "expected": [
+        [
+          "Collection/Submarine",
+          1,
+          false
+        ]
+      ]
+    },
+    {
+      "name": "curated folder names",
+      "root": "Collection",
+      "parent": "Collection",
+      "titles": {
+        "Collection/Sub": "Sub Clean"
+      },
+      "expected": [
+        [
+          "Collection/Sub",
+          4,
+          false
+        ],
+        [
+          "Collection/Submarine",
+          1,
+          false
+        ]
+      ],
+      "expectedNames": [
+        "Sub Clean",
+        "Submarine"
+      ]
+    },
+    {
+      "name": "search curated folder names",
+      "root": "Collection",
+      "search": "clean",
+      "titles": {
+        "Collection/Sub": "Sub Clean"
+      },
+      "expected": [
+        [
+          "Collection/Sub",
+          4,
+          false
+        ]
+      ],
+      "expectedNames": [
+        "Sub Clean"
+      ]
+    },
+    {
+      "name": "top level keeps single-film folders",
+      "root": "Collection",
+      "parent": "Collection",
+      "movies": [
+        {
+          "id": "solo",
+          "title": "Solo",
+          "folder": "Collection/Solo",
+          "topFolder": "Collection",
+          "relativePath": "Collection/Solo/solo.mp4",
+          "size": 100,
+          "modified": 10,
+          "duration": 60,
+          "height": 720,
+          "releaseDate": null,
+          "categories": [],
+          "artists": []
+        },
+        {
+          "id": "star1",
+          "title": "Star1",
+          "folder": "Collection/Star",
+          "topFolder": "Collection",
+          "relativePath": "Collection/Star/star1.mp4",
+          "size": 100,
+          "modified": 10,
+          "duration": 60,
+          "height": 720,
+          "releaseDate": null,
+          "categories": [],
+          "artists": []
+        },
+        {
+          "id": "star2",
+          "title": "Star2",
+          "folder": "Collection/Star",
+          "topFolder": "Collection",
+          "relativePath": "Collection/Star/star2.mp4",
+          "size": 100,
+          "modified": 10,
+          "duration": 60,
+          "height": 720,
+          "releaseDate": null,
+          "categories": [],
+          "artists": []
+        },
+        {
+          "id": "series1",
+          "title": "Series1",
+          "folder": "Collection/Star/Series",
+          "topFolder": "Collection",
+          "relativePath": "Collection/Star/Series/series1.mp4",
+          "size": 100,
+          "modified": 10,
+          "duration": 60,
+          "height": 720,
+          "releaseDate": null,
+          "categories": [],
+          "artists": []
+        },
+        {
+          "id": "series2",
+          "title": "Series2",
+          "folder": "Collection/Star/Series",
+          "topFolder": "Collection",
+          "relativePath": "Collection/Star/Series/series2.mp4",
+          "size": 100,
+          "modified": 10,
+          "duration": 60,
+          "height": 720,
+          "releaseDate": null,
+          "categories": [],
+          "artists": []
+        },
+        {
+          "id": "one",
+          "title": "One",
+          "folder": "Collection/Star/One",
+          "topFolder": "Collection",
+          "relativePath": "Collection/Star/One/one.mp4",
+          "size": 100,
+          "modified": 10,
+          "duration": 60,
+          "height": 720,
+          "releaseDate": null,
+          "categories": [],
+          "artists": []
+        }
+      ],
+      "expected": [
+        [
+          "Collection/Star",
+          5,
+          true
+        ],
+        [
+          "Collection/Solo",
+          1,
+          false
+        ]
+      ]
+    },
+    {
+      "name": "inside a folder only multi-film subfolders are listed",
+      "root": "Collection",
+      "parent": "Collection/Star",
+      "movies": [
+        {
+          "id": "solo",
+          "title": "Solo",
+          "folder": "Collection/Solo",
+          "topFolder": "Collection",
+          "relativePath": "Collection/Solo/solo.mp4",
+          "size": 100,
+          "modified": 10,
+          "duration": 60,
+          "height": 720,
+          "releaseDate": null,
+          "categories": [],
+          "artists": []
+        },
+        {
+          "id": "star1",
+          "title": "Star1",
+          "folder": "Collection/Star",
+          "topFolder": "Collection",
+          "relativePath": "Collection/Star/star1.mp4",
+          "size": 100,
+          "modified": 10,
+          "duration": 60,
+          "height": 720,
+          "releaseDate": null,
+          "categories": [],
+          "artists": []
+        },
+        {
+          "id": "star2",
+          "title": "Star2",
+          "folder": "Collection/Star",
+          "topFolder": "Collection",
+          "relativePath": "Collection/Star/star2.mp4",
+          "size": 100,
+          "modified": 10,
+          "duration": 60,
+          "height": 720,
+          "releaseDate": null,
+          "categories": [],
+          "artists": []
+        },
+        {
+          "id": "series1",
+          "title": "Series1",
+          "folder": "Collection/Star/Series",
+          "topFolder": "Collection",
+          "relativePath": "Collection/Star/Series/series1.mp4",
+          "size": 100,
+          "modified": 10,
+          "duration": 60,
+          "height": 720,
+          "releaseDate": null,
+          "categories": [],
+          "artists": []
+        },
+        {
+          "id": "series2",
+          "title": "Series2",
+          "folder": "Collection/Star/Series",
+          "topFolder": "Collection",
+          "relativePath": "Collection/Star/Series/series2.mp4",
+          "size": 100,
+          "modified": 10,
+          "duration": 60,
+          "height": 720,
+          "releaseDate": null,
+          "categories": [],
+          "artists": []
+        },
+        {
+          "id": "one",
+          "title": "One",
+          "folder": "Collection/Star/One",
+          "topFolder": "Collection",
+          "relativePath": "Collection/Star/One/one.mp4",
+          "size": 100,
+          "modified": 10,
+          "duration": 60,
+          "height": 720,
+          "releaseDate": null,
+          "categories": [],
+          "artists": []
+        }
+      ],
+      "expected": [
+        [
+          "Collection/Star/Series",
+          2,
+          false
+        ]
+      ],
+      "current": "Collection/Star/One",
+      "expectedLevel": "Collection/Star",
+      "homes": {
+        "Collection/Star/One": "Collection/Star",
+        "Collection/Star/Series": "Collection/Star/Series",
+        "Collection/Solo": "Collection/Solo"
+      }
+    },
+    {
+      "name": "search lists top folders and multi-film subfolders",
+      "root": "Collection",
+      "search": "s",
+      "movies": [
+        {
+          "id": "solo",
+          "title": "Solo",
+          "folder": "Collection/Solo",
+          "topFolder": "Collection",
+          "relativePath": "Collection/Solo/solo.mp4",
+          "size": 100,
+          "modified": 10,
+          "duration": 60,
+          "height": 720,
+          "releaseDate": null,
+          "categories": [],
+          "artists": []
+        },
+        {
+          "id": "star1",
+          "title": "Star1",
+          "folder": "Collection/Star",
+          "topFolder": "Collection",
+          "relativePath": "Collection/Star/star1.mp4",
+          "size": 100,
+          "modified": 10,
+          "duration": 60,
+          "height": 720,
+          "releaseDate": null,
+          "categories": [],
+          "artists": []
+        },
+        {
+          "id": "star2",
+          "title": "Star2",
+          "folder": "Collection/Star",
+          "topFolder": "Collection",
+          "relativePath": "Collection/Star/star2.mp4",
+          "size": 100,
+          "modified": 10,
+          "duration": 60,
+          "height": 720,
+          "releaseDate": null,
+          "categories": [],
+          "artists": []
+        },
+        {
+          "id": "series1",
+          "title": "Series1",
+          "folder": "Collection/Star/Series",
+          "topFolder": "Collection",
+          "relativePath": "Collection/Star/Series/series1.mp4",
+          "size": 100,
+          "modified": 10,
+          "duration": 60,
+          "height": 720,
+          "releaseDate": null,
+          "categories": [],
+          "artists": []
+        },
+        {
+          "id": "series2",
+          "title": "Series2",
+          "folder": "Collection/Star/Series",
+          "topFolder": "Collection",
+          "relativePath": "Collection/Star/Series/series2.mp4",
+          "size": 100,
+          "modified": 10,
+          "duration": 60,
+          "height": 720,
+          "releaseDate": null,
+          "categories": [],
+          "artists": []
+        },
+        {
+          "id": "one",
+          "title": "One",
+          "folder": "Collection/Star/One",
+          "topFolder": "Collection",
+          "relativePath": "Collection/Star/One/one.mp4",
+          "size": 100,
+          "modified": 10,
+          "duration": 60,
+          "height": 720,
+          "releaseDate": null,
+          "categories": [],
+          "artists": []
+        }
+      ],
+      "expected": [
+        [
+          "Collection/Star",
+          5,
+          true
+        ],
+        [
+          "Collection/Star/Series",
+          2,
+          false
+        ],
+        [
+          "Collection/Solo",
+          1,
+          false
+        ]
+      ]
+    },
+    {
+      "name": "folder without listed subfolders selects in one tap",
+      "root": "Collection",
+      "parent": "Collection",
+      "movies": [
+        {
+          "id": "solo",
+          "title": "Solo",
+          "folder": "Collection/Solo/Deep",
+          "topFolder": "Collection",
+          "relativePath": "Collection/Solo/Deep/solo.mp4",
+          "size": 100,
+          "modified": 10,
+          "duration": 60,
+          "height": 720,
+          "releaseDate": null,
+          "categories": [],
+          "artists": []
+        }
+      ],
+      "expected": [
+        [
+          "Collection/Solo",
+          1,
+          false
+        ]
+      ],
+      "current": "Collection/Solo",
+      "expectedLevel": "Collection",
+      "homes": {
+        "Collection/Solo/Deep": "Collection/Solo"
+      }
+    }
+  ],
+  "artistIndex": [
+    {
+      "search": "",
+      "expected": [
+        "Submarine",
+        "Example Artist"
+      ]
+    },
+    {
+      "search": "other",
+      "expected": [
+        "Other Artist"
+      ]
+    }
+  ]
 }

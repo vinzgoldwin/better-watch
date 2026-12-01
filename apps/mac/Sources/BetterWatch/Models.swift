@@ -20,13 +20,16 @@ struct Movie: Codable, Identifiable, Hashable {
     var minutes: String { guard let duration else { return "" }; return "\(max(1, Int(duration / 60)))m" }
     var year: String { String((releaseDate ?? "").prefix(4)) }
     var resolution: String { height.map { "\($0)p" } ?? "" }
-    var facts: String { [year, minutes, resolution].filter { !$0.isEmpty }.joined(separator: " · ") }
+    var facts: String { [year, minutes, resolution].filter { !$0.isEmpty }.joined(separator: ", ") }
+    func byline(in collection: String, titles: [String: String] = [:]) -> String {
+        [artists?.isEmpty == false ? artists!.joined(separator: ", ") : location(in: collection).isEmpty ? "" : FolderBrowser.leaf(folder, titles: titles), year].filter { !$0.isEmpty }.joined(separator: ", ")
+    }
     func location(in collection: String) -> String {
         guard !collection.isEmpty else { return folder }
         return folder == collection ? "" : String(folder.dropFirst(collection.count + 1))
     }
 }
-struct Library: Decodable { var movies: [Movie]; var directories: [String]; var scanning: Bool }
+struct Library: Decodable { var movies: [Movie]; var directories: [String]; var scanning: Bool; var folderTitles: [String: String]? }
 struct Mark: Codable {
     var favorite = false; var watchLater = false; var watched = false
     init(favorite: Bool = false, watchLater: Bool = false, watched: Bool = false) { self.favorite = favorite; self.watchLater = watchLater; self.watched = watched }
@@ -65,6 +68,13 @@ enum Sort: String, CaseIterable, Identifiable {
         return order == .orderedSame ? a.id < b.id : order == .orderedAscending
     }
 }
+extension Sort {
+    var usesRelease: Bool { self == .releaseNewest || self == .releaseOldest }
+    static func available(for movies: [Movie], keeping current: Sort) -> [Sort] {
+        let dated = movies.contains { !($0.releaseDate ?? "").isEmpty }
+        return allCases.filter { dated || !$0.usesRelease || $0 == current }
+    }
+}
 struct FilmQuery {
     var folder = "", subfolder = "", search = "", artist = ""
     var categories: Set<String> = []
@@ -86,7 +96,18 @@ struct FilmQuery {
                 counts[key] = (old?.0 ?? (value == "__uncategorized" ? "Uncategorized" : value), (old?.1 ?? 0) + 1)
             }
         }
-        return counts.map { ($0.value.0, $0.key, $0.value.1) }.sorted { $0.0.localizedStandardCompare($1.0) == .orderedAscending }
+        return counts.map { ($0.value.0, $0.key, $0.value.1) }.sorted { a, b in
+            if (a.1 == "__uncategorized") != (b.1 == "__uncategorized") { return b.1 == "__uncategorized" }
+            return a.2 != b.2 ? a.2 > b.2 : a.0.localizedStandardCompare(b.0) == .orderedAscending
+        }
+    }
+    static func categoryLabel(_ selected: Set<String>, options: [(name: String, key: String, count: Int)]) -> String {
+        guard let first = selected.first else { return "All Categories" }
+        return selected.count == 1 ? options.first { $0.key == first }?.name ?? first.capitalized : "\(selected.count) Categories"
+    }
+    func folderScope(_ movies: [Movie], marks: [String: Mark], positions: [String: ResumePosition]) -> [Movie] {
+        var wide = self; wide.subfolder = ""
+        return wide.apply(movies, marks: marks, positions: positions)
     }
     func apply(_ movies: [Movie], marks: [String: Mark], positions: [String: ResumePosition] = [:], includeCategories: Bool = true) -> [Movie] {
         let text = search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -94,10 +115,94 @@ struct FilmQuery {
             (folder.isEmpty || m.topFolder == folder) &&
             (subfolder.isEmpty || m.folder == subfolder || m.folder.hasPrefix(subfolder + "/")) &&
             (artist.isEmpty || (m.artists ?? []).contains(artist)) &&
-            (text.isEmpty || m.title.localizedStandardContains(text) || m.relativePath.localizedStandardContains(text)) &&
+            (text.isEmpty || m.title.localizedStandardContains(text) || m.relativePath.localizedStandardContains(text) ||
+                (m.artists ?? []).contains { $0.localizedStandardContains(text) } || (m.categories ?? []).contains { $0.localizedStandardContains(text) }) &&
             list.matches(marks[m.id] ?? Mark(), position: positions[m.id]) &&
             (!includeCategories || matchesCategories(m))
         }.sorted(by: sort.ordered)
+    }
+}
+struct FolderOption: Identifiable, Hashable {
+    let path: String, name: String, count: Int, nested: Bool
+    var id: String { path }
+}
+enum FolderBrowser {
+    static func leaf(_ path: String, titles: [String: String]) -> String {
+        titles[path] ?? String(path.split(separator: "/").last ?? "")
+    }
+    static func backLabel(_ level: String, root: String, titles: [String: String]) -> String {
+        let parent = parent(of: level, root: root)
+        return parent.isEmpty ? root : display(parent, from: root, titles: titles)
+    }
+    static func count(in path: String, movies: [Movie]) -> Int {
+        movies.lazy.filter { $0.folder == path || $0.folder.hasPrefix(path + "/") }.count
+    }
+    static func display(_ path: String, from root: String, titles: [String: String]) -> String {
+        let parts = path.split(separator: "/").map(String.init)
+        let skip = root.isEmpty ? 0 : root.split(separator: "/").count
+        return parts.indices.dropFirst(skip).map { leaf(parts[...$0].joined(separator: "/"), titles: titles) }.joined(separator: " / ")
+    }
+    static func parent(of path: String, root: String) -> String {
+        let parent = String(path[..<(path.lastIndex(of: "/") ?? path.startIndex)])
+        return parent == root ? "" : parent
+    }
+    static func level(_ current: String, root: String, in movies: [Movie]) -> String {
+        var level = current
+        while !level.isEmpty, level != root, !tally(under: level, in: movies).counts.contains(where: { !$0.key.contains("/") && $0.value > 1 }) { level = parent(of: level, root: root) }
+        return level.isEmpty ? root : level
+    }
+    static func home(of folder: String, root: String, in movies: [Movie]) -> String {
+        var path = folder
+        while path != root, !parent(of: path, root: root).isEmpty, count(in: path, movies: movies) < 2 { path = parent(of: path, root: root) }
+        return path
+    }
+    private static func order(_ a: FolderOption, _ b: FolderOption) -> Bool {
+        a.count != b.count ? a.count > b.count : a.name.localizedStandardCompare(b.name) == .orderedAscending
+    }
+    private static func tally(under parent: String, in movies: [Movie]) -> (counts: [String: Int], nested: Set<String>) {
+        let prefix = parent + "/"
+        var counts: [String: Int] = [:]
+        for movie in movies where movie.folder.hasPrefix(prefix) {
+            let parts = movie.folder.dropFirst(prefix.count).split(separator: "/")
+            for depth in parts.indices { counts[parts[...depth].joined(separator: "/"), default: 0] += 1 }
+        }
+        let nested = Set(counts.compactMap { path, count in count > 1 ? path.lastIndex(of: "/").map { String(path[..<$0]) } : nil })
+        return (counts, nested)
+    }
+    static func children(of parent: String, root: String, in movies: [Movie], titles: [String: String] = [:]) -> [FolderOption] {
+        let (counts, nested) = tally(under: parent, in: movies)
+        let prefix = parent + "/"
+        return counts.filter { !$0.key.contains("/") && (parent == root || $0.value > 1) }
+            .map { FolderOption(path: prefix + $0.key, name: titles[prefix + $0.key] ?? $0.key, count: $0.value, nested: nested.contains($0.key)) }.sorted(by: order)
+    }
+    static func matching(_ text: String, under root: String, in movies: [Movie], titles: [String: String] = [:]) -> [FolderOption] {
+        let (counts, nested) = tally(under: root, in: movies)
+        let prefix = root + "/"
+        return counts.filter { path, count in
+            (count > 1 || !path.contains("/")) && (path.split(separator: "/").last.map { $0.localizedStandardContains(text) } == true || leaf(prefix + path, titles: titles).localizedStandardContains(text))
+        }.map { FolderOption(path: prefix + $0.key, name: display(prefix + $0.key, from: root, titles: titles), count: $0.value, nested: nested.contains($0.key)) }.sorted(by: order)
+    }
+}
+struct ArtistIndex {
+    let counts: [String: Int]
+    let names: [String]
+    private let folders: Set<String>
+    init(_ movies: [Movie] = []) {
+        var counts: [String: Int] = [:]
+        var folders: Set<String> = []
+        for movie in movies {
+            for artist in Set(movie.artists ?? []) { counts[artist, default: 0] += 1 }
+            for part in movie.folder.split(separator: "/") { folders.insert(String(part)) }
+        }
+        self.counts = counts
+        self.folders = folders
+        names = counts.keys.sorted { a, b in
+            if folders.contains(a) != folders.contains(b) { return folders.contains(a) }
+            return counts[a]! != counts[b]! ? counts[a]! > counts[b]! : a.localizedStandardCompare(b) == .orderedAscending
+        }
+    }
+    func visible(_ search: String) -> [String] {
+        search.isEmpty ? names.filter { counts[$0, default: 0] > 1 || folders.contains($0) } : names.filter { $0.localizedStandardContains(search) }
     }
 }
 func momentSeconds(_ duration: Double?, _ index: Int) -> Int {

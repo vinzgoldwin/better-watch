@@ -166,7 +166,7 @@ class TvNavigationTest {
         key(Key.DirectionCenter)
         compose.onNodeWithTag("tv-choice-").assertIsFocused()
         key(Key.DirectionDown); key(Key.DirectionCenter)
-        compose.onNodeWithText("✓ Adventure").assertExists()
+        compose.onNodeWithText("✓ Adventure", substring = true).assertExists()
         key(Key.DirectionDown); key(Key.DirectionDown)
         compose.onNodeWithTag("tv-choices-done").assertIsFocused()
         key(Key.DirectionCenter)

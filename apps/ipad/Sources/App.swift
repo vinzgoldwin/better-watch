@@ -23,6 +23,8 @@ struct MobileRoot: View {
     @State private var visibility: NavigationSplitViewVisibility = .automatic
     @State private var settings = false
     @State private var artistSearch = ""
+    @State private var subfolderOpen = false
+    @State private var categoriesOpen = false
     var body: some View {
         NavigationSplitView(columnVisibility: $visibility) {
             List {
@@ -31,7 +33,7 @@ struct MobileRoot: View {
                         Button { store.choose(list) } label: { Label(list.rawValue, systemImage: list.symbol).foregroundStyle(store.query.list == list && store.query.folder.isEmpty && !store.artistsVisible ? coral : .primary) }
                             .accessibilityIdentifier("nav-\(list.id)")
                     }
-                    Button { store.artistsVisible = true } label: { Label("Artists", systemImage: "person.2") }
+                    Button { store.artistsVisible = true } label: { Label("Artists", systemImage: "person.2").foregroundStyle(store.artistsVisible ? coral : .primary) }
                 }
                 Section("Folders") {
                     ForEach(store.folders, id: \.self) { folder in
@@ -50,13 +52,13 @@ struct MobileRoot: View {
             Group {
                 if store.loading && store.movies.isEmpty { Text("Connecting to your library…").foregroundStyle(.secondary) }
                 else if store.artistsVisible {
-                    List(store.artists.filter { artistSearch.isEmpty || $0.localizedStandardContains(artistSearch) }, id: \.self) { artist in
-                        Button { store.query = FilmQuery(artist: artist); store.artistsVisible = false } label: { HStack { Text(artist); Spacer(); Image(systemName: "chevron.right") } }
+                    List(store.artistIndex.visible(artistSearch), id: \.self) { artist in
+                        Button { store.chooseArtist(artist) } label: { HStack { Text(artist); Spacer(); Text("\(store.artistIndex.counts[artist, default: 0])").foregroundStyle(.secondary); Image(systemName: "chevron.right") } }
                     }.searchable(text: $artistSearch, prompt: "Search artists")
                 } else { library }
             }
             .navigationTitle(store.heading).navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { Text("\(store.filtered.count) films").font(.caption).foregroundStyle(.secondary) } }
+            .toolbar { ToolbarItem(placement: .topBarTrailing) { Text(store.artistsVisible ? "\(store.artistIndex.visible(artistSearch).count) artists" : "\(store.filtered.count) films").font(.caption).foregroundStyle(.secondary) } }
         }
         .sheet(item: $store.selected, onDismiss: { store.previewDismissed() }) { MobileQuickLook(movie: $0).environmentObject(store).id($0.id) }
         .fullScreenCover(item: $store.playing) { MobilePlayer(playback: $0, close: store.closePlayback) }
@@ -69,29 +71,25 @@ struct MobileRoot: View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 12) {
-                    TextField("Search films", text: $store.query.search).textFieldStyle(.roundedBorder).accessibilityIdentifier("film-search")
+                    TextField("Search films, cast, categories", text: $store.query.search).textFieldStyle(.roundedBorder).accessibilityIdentifier("film-search")
                     Button { store.pick() } label: { Label("Pick for me", systemImage: "shuffle").fixedSize().frame(minHeight: 44) }
                         .disabled(!store.canPick).accessibilityIdentifier("pick-film")
                 }
                 HStack(spacing: 18) {
-                    if !store.query.folder.isEmpty {
-                        Menu {
-                            Button("All Subfolders") { store.query.subfolder = "" }
-                            ForEach(store.directories.filter { $0.hasPrefix(store.query.folder + "/") }, id: \.self) { folder in
-                                Button(String(folder.dropFirst(store.query.folder.count + 1))) { store.query.subfolder = folder }
-                            }
-                        } label: { Label(store.query.subfolder.isEmpty ? "All Subfolders" : String(store.query.subfolder.split(separator: "/").last ?? ""), systemImage: "folder") }
+                    if !store.query.artist.isEmpty {
+                        Button { store.query.artist = "" } label: { Label(store.query.artist, systemImage: "xmark.circle.fill").lineLimit(1) }
+                            .accessibilityLabel("Clear \(store.query.artist)").accessibilityIdentifier("clear-artist")
                     }
-                    Menu {
-                        Button("All categories") { store.query.categories = [] }
-                        ForEach(store.categoryOptions, id: \.key) { category in
-                            Button { if store.query.categories.contains(category.key) { store.query.categories.remove(category.key) } else { store.query.categories.insert(category.key) } } label: {
-                                if store.query.categories.contains(category.key) { Label(category.name, systemImage: "checkmark") } else { Text(category.name) }
-                            }
-                        }
-                    } label: { Label(store.query.categories.isEmpty ? "All categories" : "\(store.query.categories.count) categories", systemImage: "line.3.horizontal.decrease") }
+                    if !store.query.folder.isEmpty {
+                        Button { subfolderOpen = true } label: { Label(store.query.subfolder.isEmpty ? "All Subfolders" : FolderBrowser.leaf(store.query.subfolder, titles: store.folderTitles), systemImage: "folder").lineLimit(1) }
+                            .accessibilityIdentifier("subfolder-picker")
+                            .popover(isPresented: $subfolderOpen) { MobileFolderPicker(open: $subfolderOpen).environmentObject(store).frame(minWidth: 340, minHeight: 460) }
+                    }
+                    Button { categoriesOpen = true } label: { Label(FilmQuery.categoryLabel(store.query.categories, options: store.categoryOptions), systemImage: "line.3.horizontal.decrease").lineLimit(1) }
+                        .accessibilityIdentifier("category-picker")
+                        .popover(isPresented: $categoriesOpen) { MobileCategoryPicker(open: $categoriesOpen).environmentObject(store).frame(minWidth: 340, minHeight: 460) }
                     Spacer(minLength: 0)
-                    Menu { Picker("Sort", selection: $store.query.sort) { ForEach(Sort.allCases) { Text($0.rawValue).tag($0) } } } label: { Label(store.query.sort.rawValue, systemImage: "arrow.up.arrow.down") }
+                    Menu { Picker("Sort", selection: $store.query.sort) { ForEach(Sort.available(for: store.filtered, keeping: store.query.sort)) { Text($0.rawValue).tag($0) } } } label: { Label(store.query.sort.rawValue, systemImage: "arrow.up.arrow.down") }
                 }.font(.subheadline).buttonStyle(.plain)
             }.padding(.horizontal, 20).padding(.vertical, 14)
             Divider()
@@ -114,7 +112,7 @@ struct MobileRoot: View {
                                     HStack(spacing: 5) {
                                         if store.marks[movie.id]?.favorite == true { Image(systemName: "heart.fill").foregroundStyle(coral) }
                                         if store.marks[movie.id]?.watched == true { Image(systemName: "checkmark.circle.fill").foregroundStyle(coral) }
-                                        Text(store.query.list == .continuing ? (store.positions[movie.id]?.remaining ?? "") : [movie.location(in: store.query.folder), movie.year].filter { !$0.isEmpty }.joined(separator: " · ")).lineLimit(1)
+                                        Text(store.query.list == .continuing ? (store.positions[movie.id]?.remaining ?? "") : movie.byline(in: store.query.folder, titles: store.folderTitles)).lineLimit(1)
                                     }.font(.caption).foregroundStyle(.secondary)
                                 }.contentShape(Rectangle()).foregroundStyle(.primary)
                             }.buttonStyle(.plain).accessibilityIdentifier("movie-\(movie.id)")
@@ -125,6 +123,68 @@ struct MobileRoot: View {
                     .id("\(store.query.folder)|\(store.query.subfolder)|\(store.query.list.rawValue)|\(store.query.search)|\(store.query.sort.rawValue)|\(store.query.categories.sorted())|\(store.query.artist)")
             }
         }.background(Color(uiColor: .systemBackground))
+    }
+}
+
+struct MobileFolderPicker: View {
+    @EnvironmentObject var store: MobileStore
+    @Binding var open: Bool
+    @State private var search = ""
+    var body: some View {
+        let root = store.query.folder, current = store.query.subfolder
+        let level = FolderBrowser.level(current, root: root, in: store.folderScope)
+        let options = search.isEmpty ? FolderBrowser.children(of: level, root: root, in: store.folderScope, titles: store.folderTitles) : FolderBrowser.matching(search, under: root, in: store.folderScope, titles: store.folderTitles)
+        NavigationStack {
+            List {
+                if search.isEmpty && level != root {
+                    Button { store.query.subfolder = FolderBrowser.parent(of: level, root: root) } label: {
+                        Label(FolderBrowser.backLabel(level, root: root, titles: store.folderTitles), systemImage: "chevron.left").lineLimit(1)
+                    }.accessibilityIdentifier("subfolder-up")
+                    Button { store.query.subfolder = level; open = false } label: {
+                        HStack { Text("Show all in \(FolderBrowser.leaf(level, titles: store.folderTitles))").lineLimit(1).foregroundStyle(level == current ? coral : .primary); Spacer(); Text("\(FolderBrowser.count(in: level, movies: store.folderScope))").foregroundStyle(.secondary).monospacedDigit() }.contentShape(Rectangle())
+                    }.foregroundStyle(.primary).accessibilityIdentifier("subfolder-show-all")
+                }
+                ForEach(options) { option in
+                    Button {
+                        store.query.subfolder = option.path; search = ""
+                        if !option.nested { open = false }
+                    } label: {
+                        HStack { Text(option.name).lineLimit(1).foregroundStyle(option.path == current ? coral : .primary); Spacer(); Text("\(option.count)").foregroundStyle(.secondary).monospacedDigit(); Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary).opacity(option.nested ? 1 : 0) }.contentShape(Rectangle())
+                    }.foregroundStyle(.primary)
+                }
+                if options.isEmpty { Text(search.isEmpty ? "No subfolders" : "No matching folders").foregroundStyle(.secondary) }
+            }.listStyle(.plain).searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Find a folder")
+                .navigationTitle("Subfolders").navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) { Button("Done") { open = false } }
+                    ToolbarItem(placement: .topBarLeading) { Button("All Subfolders") { store.query.subfolder = ""; open = false }.disabled(current.isEmpty) }
+                }
+        }
+    }
+}
+
+struct MobileCategoryPicker: View {
+    @EnvironmentObject var store: MobileStore
+    @Binding var open: Bool
+    @State private var search = ""
+    var body: some View {
+        NavigationStack {
+            List(store.categoryOptions.filter { search.isEmpty || $0.name.localizedStandardContains(search) }, id: \.key) { option in
+                Button {
+                    if store.query.categories.contains(option.key) { store.query.categories.remove(option.key) } else { store.query.categories.insert(option.key) }
+                } label: {
+                    HStack {
+                        Image(systemName: "checkmark").foregroundStyle(coral).opacity(store.query.categories.contains(option.key) ? 1 : 0)
+                        Text(option.name); Spacer(); Text("\(option.count)").foregroundStyle(.secondary).monospacedDigit()
+                    }.contentShape(Rectangle())
+                }.foregroundStyle(.primary)
+            }.listStyle(.plain).searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Find a category")
+                .navigationTitle("Categories").navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) { Button("Done") { open = false } }
+                    ToolbarItem(placement: .topBarLeading) { Button("Clear") { store.query.categories = [] }.disabled(store.query.categories.isEmpty) }
+                }
+        }
     }
 }
 
@@ -163,6 +223,31 @@ struct MobileQuickLook: View {
                     }.buttonStyle(.plain)
                     Text(movie.displayTitle).font(.title2.bold())
                     Text(movie.facts).font(.subheadline).foregroundStyle(.secondary)
+                    let location = movie.location(in: store.query.folder)
+                    if !location.isEmpty {
+                        Button { store.showFolder(of: movie) } label: { Label(FolderBrowser.display(store.folderHome(of: movie), from: store.query.folder, titles: store.folderTitles), systemImage: "folder").lineLimit(1) }
+                            .font(.subheadline).foregroundStyle(.secondary).frame(minHeight: 44).accessibilityIdentifier("film-folder")
+                    }
+                    if let cast = movie.artists, !cast.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 0) {
+                                ForEach(Array(cast.enumerated()), id: \.offset) { index, name in
+                                    Button(name) { store.chooseCast(name) }.foregroundStyle(coral).frame(minHeight: 44).accessibilityIdentifier("cast-\(index)")
+                                    if index < cast.count - 1 { Text(", ").foregroundStyle(.secondary) }
+                                }
+                            }
+                        }.font(.subheadline)
+                    }
+                    if let tags = movie.categories, !tags.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 0) {
+                                ForEach(Array(tags.enumerated()), id: \.offset) { index, tag in
+                                    Button(tag) { store.chooseCategory(tag) }.foregroundStyle(.secondary).frame(minHeight: 44).accessibilityIdentifier("category-\(index)")
+                                    if index < tags.count - 1 { Text(", ").foregroundStyle(.secondary) }
+                                }
+                            }
+                        }.font(.subheadline)
+                    }
                     Button { preview?.pause(); store.play(movie) } label: { Label(ResumePosition.validStart(store.positions[movie.id]) > 0 ? "Resume " + timestamp(Int(ResumePosition.validStart(store.positions[movie.id]))) : "Play", systemImage: "play.fill").frame(maxWidth: .infinity, minHeight: 44) }.buttonStyle(.borderedProminent).foregroundStyle(.black).accessibilityIdentifier("play-film")
                     if store.picking {
                         Button { store.pick() } label: { Label("Pick again", systemImage: "shuffle").frame(minHeight: 44) }
