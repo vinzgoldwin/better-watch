@@ -54,6 +54,7 @@ struct PlaybackTrack: Identifiable, Equatable {
     private var subtitleTask: Task<Void, Never>?
     private var closed = false
     private var wantsToPlay = true
+    private var seekTarget: Double?
     private var lastSaved = Date.distantPast
     private var lastSavedPosition: ResumePosition?
     private var diagnosticFile: FileHandle?
@@ -72,17 +73,19 @@ struct PlaybackTrack: Identifiable, Equatable {
         guard !closed else { return }
         let wasLoaded = loaded, wasPaused = paused, wasEnded = ended
         loaded = state["loaded"] as? Bool ?? loaded
-        position = state["time-pos"] as? Double ?? position
         duration = state["duration"] as? Double ?? duration
         paused = !active || (state["pause"] as? Bool ?? paused)
         buffering = state["paused-for-cache"] as? Bool ?? false
         ended = state["eof-reached"] as? Bool ?? false
+        error = state["error"] as? String
+        let reported = state["time-pos"] as? Double ?? position
+        if let seekTarget, abs(reported - seekTarget) > 0.5, error == nil { position = seekTarget }
+        else { seekTarget = nil; position = reported }
         updateViewingActivity()
         volume = state["volume"] as? Double ?? volume
         muted = state["mute"] as? Bool ?? muted
         let updatedTracks = (state["track-list"] as? [[String: Any]] ?? []).compactMap(PlaybackTrack.init)
         if tracks != updatedTracks { tracks = updatedTracks }
-        error = state["error"] as? String
         if loaded && !wasLoaded { loadSubtitles() }
         if loaded && (!active || wasPaused != paused || wasEnded != ended || Date().timeIntervalSince(lastSaved) >= 15) { save() }
         record(state)
@@ -114,14 +117,13 @@ struct PlaybackTrack: Identifiable, Equatable {
         save()
         record(["action":"toggle-pause","position":position,"paused":paused])
     }
-    func seek(by seconds: Double) {
+    func seek(by seconds: Double) { seek(to: (seekTarget ?? position) + seconds) }
+    func seek(to seconds: Double) {
+        guard duration > 0 else { return }
         // Seeking away from EOF leaves mpv paused until the user presses Play.
         if ended { wantsToPlay = false }
-        command(["seek",String(seconds),"relative+exact"]); record(["action":"seek","delta":seconds])
-    }
-    func seek(to seconds: Double) {
-        if ended { wantsToPlay = false }
         let target=max(0,min(seconds,duration))
+        seekTarget = target; position = target
         command(["seek",String(target),"absolute+exact"]); record(["action":"seek-to","seconds":target])
     }
     func setVolume(_ value: Double) {

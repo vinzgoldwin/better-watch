@@ -30,7 +30,7 @@ static void pump(TabProbe *active, double seconds) {
     do {
         [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
         // The window stays hidden, so explicitly service the selected view's render surface.
-        [active.view drawRect:active.view.bounds];
+        [active.view.layer display];
     } while (deadline.timeIntervalSinceNow > 0);
 }
 

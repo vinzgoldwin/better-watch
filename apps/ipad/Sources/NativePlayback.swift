@@ -48,12 +48,15 @@ struct SubtitleCue {
     private var task: Task<Void, Never>?
     private var subtitleTask: Task<Void, Never>?
     private var status: NSKeyValueObservation?
+    private var waiting: NSKeyValueObservation?
     private var periodic: Any?
     private var endObserver: NSObjectProtocol?
     private var lastSaved = Date.distantPast
     private var closed = false
     private var fallback = false
     private var completed = false
+    private var preparing = true
+    private var seekTarget: Double?
     init(movie: Movie) {
         self.movie = movie
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
@@ -61,10 +64,13 @@ struct SubtitleCue {
         periodic = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self] time in
             MainActor.assumeIsolated {
                 guard let self, !self.closed else { return }
-                self.position = max(0, time.seconds.isFinite ? time.seconds : 0)
+                if self.seekTarget == nil { self.position = max(0, time.seconds.isFinite ? time.seconds : 0) }
                 self.subtitleText = self.cues.first { self.position >= $0.start && self.position < $0.end }?.text ?? ""
                 if self.player.rate > 0 && Date().timeIntervalSince(self.lastSaved) >= 15 { self.save() }
             }
+        }
+        waiting = player.observe(\.reasonForWaitingToPlay) { [weak self] _, _ in
+            Task { @MainActor in self?.updateLoading() }
         }
         task = Task {
             do {
@@ -74,15 +80,15 @@ struct SubtitleCue {
                 try Task.checkCancellation(); self.media = media; duration = media.duration
                 if let english = media.subtitles.first(where: { ["eng", "en"].contains($0.language) }) { selectSubtitle(english.id) }
                 load(media.direct ?? media.hls, start: ResumePosition.validStart(SharedLibrary.shared.positions[movie.id]), autoplay: true)
-            } catch { if !Task.isCancelled { self.error = error.localizedDescription; loading = false } }
+            } catch { if !Task.isCancelled { self.error = error.localizedDescription; preparing = false; updateLoading() } }
         }
     }
     private func load(_ path: String, start: Double, autoplay: Bool) {
         guard !closed else { return }
-        loading = true; error = nil
+        preparing = true; seekTarget = nil; loading = true; error = nil
         status = nil
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
-        let item = AVPlayerItem(url: API.url(path)); item.preferredForwardBufferDuration = 20
+        let item = AVPlayerItem(url: API.url(path)); item.preferredForwardBufferDuration = 600
         player.replaceCurrentItem(with: item)
         status = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
             Task { @MainActor in
@@ -91,14 +97,14 @@ struct SubtitleCue {
                     self.player.seek(to: CMTime(seconds: start, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
                         Task { @MainActor in
                             guard let self, !self.closed, self.player.currentItem === item else { return }
-                            self.loading = false
+                            self.preparing = false; self.updateLoading()
                             if autoplay { self.resume() }
                         }
                     }
                 } else if item.status == .failed {
                     if !self.fallback, let media = self.media, path != media.hls {
                         self.fallback = true; self.load(media.hls, start: max(start, self.position), autoplay: autoplay)
-                    } else { self.loading = false; self.error = item.error?.localizedDescription ?? "Could not play this film." }
+                    } else { self.preparing = false; self.updateLoading(); self.error = item.error?.localizedDescription ?? "Could not play this film." }
                 }
             }
         }
@@ -114,15 +120,16 @@ struct SubtitleCue {
     func toggle() { if paused { resume() } else { pause() } }
     func seek(_ seconds: Double) {
         completed = false
-        let target = max(0, min(duration, seconds)); position = target; loading = true
+        let target = max(0, min(duration, seconds)); position = target; seekTarget = target
         player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
             Task { @MainActor in
-                guard let self, !self.closed, finished else { return }
-                self.position = max(0, self.player.currentTime().seconds)
-                self.loading = false; self.save()
+                guard let self, !self.closed, self.seekTarget == target else { return }
+                self.seekTarget = nil
+                if finished { self.save() }
             }
         }
     }
+    private func updateLoading() { loading = preparing || player.reasonForWaitingToPlay == .toMinimizeStalls }
     func selectAudio(_ id: Int) {
         let start = position, autoplay = !paused; save()
         task?.cancel()
@@ -153,7 +160,7 @@ struct SubtitleCue {
     }
     func close() {
         guard !closed else { return }
-        pause(); closed = true; task?.cancel(); subtitleTask?.cancel(); status = nil
+        pause(); closed = true; task?.cancel(); subtitleTask?.cancel(); status = nil; waiting = nil
         if let periodic { player.removeTimeObserver(periodic); self.periodic = nil }
         if let endObserver { NotificationCenter.default.removeObserver(endObserver); self.endObserver = nil }
         player.replaceCurrentItem(with: nil)

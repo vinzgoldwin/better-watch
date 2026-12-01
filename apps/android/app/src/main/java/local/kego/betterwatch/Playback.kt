@@ -3,6 +3,7 @@ package local.kego.betterwatch
 import android.content.Context
 import androidx.compose.runtime.*
 import androidx.media3.common.*
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import kotlinx.coroutines.*
 import org.json.JSONObject
@@ -23,7 +24,12 @@ data class MediaDescription(val duration: Double, val audio: Int?, val direct: S
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class PlaybackSession(context: Context, val movie: Movie, private val library: LibraryModel, private val scope: CoroutineScope) {
-    val player = ExoPlayer.Builder(context).setSeekBackIncrementMs(5_000).setSeekForwardIncrementMs(5_000).build().apply {
+    private val buffer = DefaultLoadControl.Builder()
+        .setBufferDurationsMs(600_000, 600_000, 1_000, 2_000)
+        .setBackBuffer(60_000, true)
+        .setTargetBufferBytes((Runtime.getRuntime().maxMemory() / 2).toInt())
+        .build()
+    val player = ExoPlayer.Builder(context).setLoadControl(buffer).setSeekBackIncrementMs(5_000).setSeekForwardIncrementMs(5_000).build().apply {
         setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
         setHandleAudioBecomingNoisy(true)
     }
@@ -47,7 +53,7 @@ class PlaybackSession(context: Context, val movie: Movie, private val library: L
             override fun onIsPlayingChanged(isPlaying: Boolean) { paused = !player.playWhenReady }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) { paused = !playWhenReady; if (!playWhenReady) save() }
             override fun onPlaybackStateChanged(state: Int) {
-                loading = state == Player.STATE_BUFFERING || state == Player.STATE_IDLE
+                if (state != Player.STATE_BUFFERING) loading = state == Player.STATE_IDLE
                 if (state == Player.STATE_ENDED) { completed = true; player.pause(); save() }
             }
             override fun onPlayerError(e: PlaybackException) {
@@ -69,6 +75,7 @@ class PlaybackSession(context: Context, val movie: Movie, private val library: L
         timer = scope.launch(Dispatchers.Main.immediate) {
             while (isActive) {
                 delay(250); position = player.currentPosition.coerceAtLeast(0) / 1000.0
+                if (videoReady && player.playbackState == Player.STATE_BUFFERING) loading = player.bufferedPosition - player.currentPosition < 1_000
                 if (player.isPlaying && System.currentTimeMillis() - lastSave >= 15_000) save()
             }
         }

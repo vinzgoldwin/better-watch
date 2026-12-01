@@ -54,4 +54,4 @@ Sampled full-player RSS was approximately 187–347 MiB over several playback/cl
 - Diagnostic logging was disabled by relaunching normally and checking the process environment. The app was left open with the library stopped so the drive can idle. No films were copied to the Mac, no film/library deletion or rescan was performed, and no drive-power settings were changed.
 - The final 65-second stopped interval had zero additional read operations, read sectors, write operations, or write sectors on the HDD.
 
-The libmpv render API uses macOS OpenGL, which is deprecated by Apple but functional on the tested system. Hardware decoding uses VideoToolbox; unsupported formats may fall back to software decoding.
+The libmpv render API uses macOS OpenGL through CAOpenGLLayer, which is deprecated by Apple but functional on the tested system. Decoding runs in software; see README.md.

@@ -99,6 +99,22 @@ final class PlaybackTests: XCTestCase {
             playback.close()
         }
     }
+    @MainActor func testSeekMovesTimelineBeforeEngineCatchesUp() async {
+        let playback = Playback(movie: movie("instant-seek"))
+        playback.receive(["time-pos": 100.0, "duration": 600.0])
+        playback.seek(by: 5)
+        playback.seek(by: 5)
+        XCTAssertEqual(playback.position, 110)
+        playback.receive(["time-pos": 100.3])
+        XCTAssertEqual(playback.position, 110, "A snapshot taken before the seek finished must not pull the timeline back")
+        playback.receive(["time-pos": 110.02])
+        playback.receive(["time-pos": 111.0])
+        XCTAssertEqual(playback.position, 111, "Once the engine reaches the target, its position drives the timeline again")
+        playback.seek(by: -5)
+        playback.receive(["time-pos": 111.2, "error": "seek failed"])
+        XCTAssertEqual(playback.position, 111.2, "An engine error releases the pending seek")
+        playback.close()
+    }
     func testResumeBoundaries() {
         XCTAssertEqual(ResumePosition.validStart(nil),0)
         XCTAssertEqual(ResumePosition.validStart(.init(seconds:120,duration:600)),120)
