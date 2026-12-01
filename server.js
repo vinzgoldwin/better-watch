@@ -18,6 +18,7 @@ import { PlaybackSubtitles } from './src/lib/playback-subtitles.js';
 import { previewStart } from './src/lib/gallery.js';
 import { readCategories } from './src/lib/categories.js';
 import { movieTitle } from './src/lib/titles.js';
+import { contentId } from './src/lib/content-id.js';
 import { CatalogMetadata, applyMetadata } from './src/lib/catalog-metadata.js';
 import {
   ENGLISH_SUB_COLLECTIONS,
@@ -130,12 +131,6 @@ function formatFolder(relativePath) {
   const parts = relativePath.split('/');
   parts.pop();
   return parts.join('/') || 'Root';
-}
-
-function fileHash(filePath, stats) {
-  return createHash('sha1')
-    .update(`${filePath}:${stats.mtimeMs}:${stats.size}`)
-    .digest('hex');
 }
 
 function parseDuration(value) {
@@ -559,6 +554,7 @@ async function scanLibrary(scope = '') {
   await readdir(scanRoot);
   if (library.scanning || deletingMovie) return library;
   const previous = new Map(library.movies.map((movie) => [movie.path, movie]));
+  const previousById = new Map(library.movies.map((movie) => [movie.id, movie]));
   const retained = library.movies.filter((movie) => !pathWithin(movie.relativePath, scope));
   const previousDirectories = library.directories || [];
   library.scanning = true;
@@ -576,13 +572,22 @@ async function scanLibrary(scope = '') {
   directories.push(...scannedDirectories);
   const subtitleKeys = await buildEnglishSubtitleCatalog(scope);
   const movies = [...retained];
+  const ids = new Set(retained.map((movie) => movie.id));
 
   for (const filePath of paths) {
     try {
       const stats = await stat(filePath);
-      const id = fileHash(filePath, stats);
       const relativePath = relative(LIBRARY_ROOT, filePath);
-      const cached = previous.get(filePath);
+      const known = previous.get(filePath);
+      const content = known?.size === stats.size && known.modified === stats.mtimeMs ? known.id.slice(0, 40) : await contentId(filePath);
+      let id = content;
+      if (ids.has(content)) {
+        const holder = movies.findIndex((movie) => movie.id === content);
+        if (holder >= 0 && !existsSync(movies[holder].path)) movies.splice(holder, 1);
+        else id = `${content}-${createHash('sha1').update(relativePath).digest('hex').slice(0, 8)}`;
+      }
+      ids.add(id);
+      const cached = known?.id === id ? known : previousById.get(id);
       const collection = relativePath.split('/')[0]?.toLowerCase();
       const [finderComment, finderTags] = await Promise.all([
         readFinderComment(filePath),
@@ -615,6 +620,12 @@ async function scanLibrary(scope = '') {
       if (unchanged && cached.thumbnail) {
         movies.push({
           ...cached,
+          path: filePath,
+          relativePath,
+          folder: formatFolder(relativePath),
+          topFolder: relativePath.split('/')[0] || 'Root',
+          size: stats.size,
+          modified: stats.mtimeMs,
           preview: existsSync(join(PREVIEW_DIR, `${id}.mp4`)) ? `/previews/${id}.mp4` : null,
           embeddedDescription: embedded,
           description,
@@ -940,7 +951,7 @@ async function handleApi(request, response) {
       if (!withinRoot || withinRoot === '..' || withinRoot.startsWith('../') || !stats.isFile()) {
         throw new Error('Only video files within the library can be deleted.');
       }
-      if (fileHash(movie.path, stats) !== movie.id) {
+      if (await contentId(movie.path) !== movie.id.slice(0, 40)) {
         throw new Error('The video has changed. Rescan before deleting it.');
       }
       await unlink(movie.path);

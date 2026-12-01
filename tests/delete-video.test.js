@@ -6,6 +6,7 @@ import { chmod, cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { contentId } from '../src/lib/content-id.js';
 
 // Run the real API with an isolated library and index, never the external drive.
 test('video deletion removes only the confirmed, unchanged file and persists the index', async () => {
@@ -21,9 +22,8 @@ test('video deletion removes only the confirmed, unchanged file and persists the
     async function movie(relativePath, exists = true) {
       const path = join(root, relativePath);
       await mkdir(join(path, '..'), { recursive: true });
-      if (exists) await writeFile(path, 'fixture');
-      const stats = exists ? await stat(path) : { mtimeMs: 0, size: 0 };
-      const id = createHash('sha1').update(`${path}:${stats.mtimeMs}:${stats.size}`).digest('hex');
+      if (exists) await writeFile(path, relativePath);
+      const id = exists ? await contentId(path) : createHash('sha1').update(path).digest('hex');
       await writeFile(join(app, '.cache/thumbs', `${id}.jpg`), 'fixture');
       return { path, relativePath, folder: relativePath.split('/').slice(0, -1).join('/'), topFolder: relativePath.split('/')[0], id, thumbnail: `/thumbs/${id}.jpg`, embeddedDescription: 'Saved description', description: 'Saved description' };
     }
@@ -48,14 +48,14 @@ test('video deletion removes only the confirmed, unchanged file and persists the
     const url = `http://localhost:${port}`;
     const remove = (id, confirm = 'delete-from-disk') => fetch(`${url}/api/movie`, { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id, confirm }) });
     assert.equal((await remove(retained.id, '')).status, 400);
-    assert.equal(await readFile(retained.path, 'utf8'), 'fixture');
+    assert.equal(await readFile(retained.path, 'utf8'), retained.relativePath);
     assert.equal((await remove('unknown')).status, 404);
     await writeFile(other.path, 'replacement video');
     assert.equal((await remove(other.id)).status, 400);
     assert.equal(await readFile(other.path, 'utf8'), 'replacement video');
     assert.equal((await remove(retained.id)).status, 200);
     await assert.rejects(stat(retained.path), { code: 'ENOENT' });
-    assert.equal(await readFile(sibling.path, 'utf8'), 'fixture');
+    assert.equal(await readFile(sibling.path, 'utf8'), sibling.relativePath);
     const index = await (await fetch(`${url}/api/library`)).json();
     assert.ok(!index.movies.some((movie) => movie.id === retained.id));
     const saved = JSON.parse(await readFile(join(app, '.cache/index.json'), 'utf8'));

@@ -6,7 +6,7 @@ import test from 'node:test';
 import { CatalogMetadata, applyMetadata } from './catalog-metadata.js';
 import { enrichMoviesWithArtists } from './artists.js';
 
-test('curated metadata overrides titles, artists, categories and folder names by path and reloads when edited', async () => {
+test('curated metadata overrides titles, artists, categories and folder names by film ID and reloads when edited', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'better-watch-metadata-'));
   try {
     const path = join(dir, 'metadata.json');
@@ -18,8 +18,8 @@ test('curated metadata overrides titles, artists, categories and folder names by
     assert.deepEqual(applyMetadata(movies, (await metadata.current()).movies), movies);
 
     await writeFile(path, JSON.stringify({ movies: {
-      't7/A/a.mp4': { title: 'Clean A', categories: ['Office'], ignored: true },
-      't7/B/b.mp4': { title: '', artists: 'nobody', categories: [1] }
+      a: { title: 'Clean A', categories: ['Office'], ignored: true },
+      b: { title: '', artists: 'nobody', categories: [1] }
     }, folders: { 't7/Im Here': "I'm Here", 't7/Blank': ' ' } }));
     const current = await metadata.current();
     assert.deepEqual(current.folders, { 't7/Im Here': "I'm Here" });
@@ -37,21 +37,24 @@ test('curated metadata overrides titles, artists, categories and folder names by
   }
 });
 
-test('curated folders group films only inside their own collection', async () => {
+test('curated folders group films only below their real folder, wherever the file has moved', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'better-watch-metadata-'));
   try {
     const path = join(dir, 'metadata.json');
     await writeFile(path, JSON.stringify({ movies: {
-      'megasite/betaboss2.mp4': { folder: 'megasite/Beta Boss/' },
-      'megasite/alphaboss.mp4': { folder: 'taboo/Beta Boss', title: 'Alpha Boss' }
+      a: { folder: 'megasite/Beta Boss/' },
+      b: { folder: 'taboo/Beta Boss', title: 'Alpha Boss' },
+      c: { folder: 'megasite/Beta Boss', title: 'Beta Boss 3' }
     } }));
     const movies = [
-      { id: 'a', relativePath: 'megasite/betaboss2.mp4', folder: 'megasite', topFolder: 'megasite', title: 'betaboss2' },
-      { id: 'b', relativePath: 'megasite/alphaboss.mp4', folder: 'megasite', topFolder: 'megasite', title: 'alphaboss' }
+      { id: 'a', relativePath: 'megasite/betaboss2.mp4', folder: 'megasite', title: 'betaboss2' },
+      { id: 'b', relativePath: 'megasite/alphaboss.mp4', folder: 'megasite', title: 'alphaboss' },
+      { id: 'c', relativePath: 'megasite/Boss/betaboss3.mp4', folder: 'megasite/Boss', title: 'betaboss3' }
     ];
-    const [grouped, outside] = applyMetadata(movies, (await new CatalogMetadata(path).current()).movies);
+    const [grouped, outside, moved] = applyMetadata(movies, (await new CatalogMetadata(path).current()).movies);
     assert.equal(grouped.folder, 'megasite/Beta Boss');
     assert.deepEqual(outside, { ...movies[1], title: 'Alpha Boss' });
+    assert.deepEqual(moved, { ...movies[2], title: 'Beta Boss 3' });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

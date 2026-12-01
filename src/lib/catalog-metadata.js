@@ -41,9 +41,9 @@ export class CatalogMetadata {
       }
     }
     const movies = new Map();
-    for (const [path, value] of Object.entries(raw.movies ?? {})) {
+    for (const [id, value] of Object.entries(raw.movies ?? {})) {
       const parsed = entry(value);
-      if (parsed) movies.set(path, parsed);
+      if (parsed) movies.set(id, parsed);
     }
     const folders = Object.fromEntries(Object.entries(raw.folders ?? {}).filter(([, title]) => typeof title === 'string' && title.trim()));
     this.version = version;
@@ -55,10 +55,9 @@ export class CatalogMetadata {
 export function applyMetadata(movies, entries) {
   if (!entries.size) return movies;
   return movies.map((movie) => {
-    const override = entries.get(movie.relativePath);
+    const override = entries.get(movie.id);
     if (!override) return movie;
     const { folder, ...rest } = override;
-    const inside = folder && (folder === movie.topFolder || folder.startsWith(`${movie.topFolder}/`));
-    return { ...movie, ...rest, ...(inside ? { folder } : {}) };
+    return { ...movie, ...rest, ...(folder?.startsWith(`${movie.folder}/`) ? { folder } : {}) };
   });
 }

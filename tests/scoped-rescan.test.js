@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { chmod, cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { contentId } from '../src/lib/content-id.js';
 
 // Run the real API with an isolated library and index, never the external drive.
 test('scoped rescans merge only the selected subtree and persist the result', async () => {
@@ -21,9 +22,8 @@ test('scoped rescans merge only the selected subtree and persist the result', as
     async function movie(relativePath, exists = true) {
       const path = join(root, relativePath);
       await mkdir(join(path, '..'), { recursive: true });
-      if (exists) await writeFile(path, 'fixture');
-      const stats = exists ? await stat(path) : { mtimeMs: 0, size: 0 };
-      const id = createHash('sha1').update(`${path}:${stats.mtimeMs}:${stats.size}`).digest('hex');
+      if (exists) await writeFile(path, relativePath);
+      const id = exists ? await contentId(path) : createHash('sha1').update(path).digest('hex');
       await writeFile(join(app, '.cache/thumbs', `${id}.jpg`), 'fixture');
       return { path, relativePath, folder: relativePath.split('/').slice(0, -1).join('/'), topFolder: relativePath.split('/')[0], id, thumbnail: `/thumbs/${id}.jpg`, embeddedDescription: 'Saved description', description: 'Saved description' };
     }
@@ -83,6 +83,12 @@ test('scoped rescans merge only the selected subtree and persist the result', as
     assert.equal((await rescan('')).status, 202);
     index = await completed();
     assert.ok(!index.movies.some((m) => m.path === other.path));
+    await mkdir(join(root, 'Other/Moved'), { recursive: true });
+    await rename(sibling.path, join(root, 'Other/Moved/renamed.mp4'));
+    assert.equal((await rescan('Other')).status, 202);
+    index = await completed();
+    const moved = index.movies.filter((m) => m.id === sibling.id);
+    assert.deepEqual(moved.map((m) => [m.relativePath, m.folder, m.thumbnail, m.description]), [['Other/Moved/renamed.mp4', 'Other/Moved', sibling.thumbnail, 'Saved description']]);
   } finally {
     if (child && child.exitCode === null) {
       const exited = once(child, 'exit');
