@@ -1,0 +1,69 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { CatalogMetadata, applyMetadata } from './catalog-metadata.js';
+import { enrichMoviesWithArtists } from './artists.js';
+
+test('curated metadata overrides titles, artists, categories and folder names by path and reloads when edited', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'better-watch-metadata-'));
+  try {
+    const path = join(dir, 'metadata.json');
+    const metadata = new CatalogMetadata(path);
+    const movies = [
+      { id: 'a', relativePath: 't7/A/a.mp4', title: 'a', artists: [], categories: [] },
+      { id: 'b', relativePath: 't7/B/b.mp4', title: 'b', artists: ['B'], categories: ['Old'] }
+    ];
+    assert.deepEqual(applyMetadata(movies, (await metadata.current()).movies), movies);
+
+    await writeFile(path, JSON.stringify({ movies: {
+      't7/A/a.mp4': { title: 'Clean A', categories: ['Office'], ignored: true },
+      't7/B/b.mp4': { title: '', artists: 'nobody', categories: [1] }
+    }, folders: { 't7/Im Here': "I'm Here", 't7/Blank': ' ' } }));
+    const current = await metadata.current();
+    assert.deepEqual(current.folders, { 't7/Im Here': "I'm Here" });
+    const [a, b] = applyMetadata(movies, current.movies);
+    assert.deepEqual(a, { id: 'a', relativePath: 't7/A/a.mp4', title: 'Clean A', artists: [], categories: ['Office'] });
+    assert.equal(b, movies[1]);
+
+    await writeFile(path, '{ broken');
+    assert.equal(applyMetadata(movies, (await metadata.current()).movies)[0].title, 'Clean A');
+
+    await rm(path);
+    assert.equal(applyMetadata(movies, (await metadata.current()).movies)[0].title, 'a');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('curated folders group films only inside their own collection', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'better-watch-metadata-'));
+  try {
+    const path = join(dir, 'metadata.json');
+    await writeFile(path, JSON.stringify({ movies: {
+      'megasite/betaboss2.mp4': { folder: 'megasite/Beta Boss/' },
+      'megasite/alphaboss.mp4': { folder: 'taboo/Beta Boss', title: 'Alpha Boss' }
+    } }));
+    const movies = [
+      { id: 'a', relativePath: 'megasite/betaboss2.mp4', folder: 'megasite', topFolder: 'megasite', title: 'betaboss2' },
+      { id: 'b', relativePath: 'megasite/alphaboss.mp4', folder: 'megasite', topFolder: 'megasite', title: 'alphaboss' }
+    ];
+    const [grouped, outside] = applyMetadata(movies, (await new CatalogMetadata(path).current()).movies);
+    assert.equal(grouped.folder, 'megasite/Beta Boss');
+    assert.deepEqual(outside, { ...movies[1], title: 'Alpha Boss' });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('t7 performer folders are artists alongside scene cast', () => {
+  const [scene, prefixed, group] = enrichMoviesWithArtists([
+    { relativePath: 't7/Katrina Colt/VisitingMyAnalIn-Laws_s04_SethGamble_NicoleDoshi_1080p_h264.mp4', folder: 't7/Katrina Colt', title: '' },
+    { relativePath: 't7/Lily LaBeau/Lily Labeau - Wife Turned Into A Complete Whore.mp4', folder: 't7/Lily LaBeau', title: '' },
+    { relativePath: 't7/Ensemble Cast/Feed Me/FeedMeEpisode1_s01_LilyLarimar_DonnySins_1080p_h264.mp4', folder: 't7/Ensemble Cast/Feed Me', title: '' }
+  ]);
+  assert.deepEqual(scene.artists, ['Katrina Colt', 'Nicole Doshi', 'Seth Gamble']);
+  assert.deepEqual(prefixed.artists, ['Lily LaBeau']);
+  assert.deepEqual(group.artists, ['Donny Sins', 'Lily Larimar']);
+});

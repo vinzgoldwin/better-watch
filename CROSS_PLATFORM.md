@@ -56,6 +56,7 @@ Code verification on 2026-10-07: the 18-case library fixture passed on both impl
 
 The Continue Watching / Pick for me implementation and platform delivery status are recorded in [native verification](apps/VERIFICATION.md#continue-watching-and-pick-for-me-2026-10-07).
 
+- `GET /api/library`: titles come from filenames ([titles.js](src/lib/titles.js)); t7 performer folders and scene codes supply artists. `.better-watch-metadata.json` at the library root, `{ "movies": { "<relativePath>": { "title"?, "artists"?, "categories"?, "folder"? } }, "folders": { "<folder path>": "Display name" } }`, overrides those fields by path (a `folder` inside the film's collection groups it into a virtual subfolder; rescans of a virtual folder scan its nearest real parent), is returned as `folderTitles` for folder labels, and reloads when edited. Files keep their names, so IDs and marks are unaffected.
 - `GET /api/profile`: `{ marks, positions, artistMarks }`.
 - `GET /api/profile/events`: SSE. Initial/reconnect snapshot: `{ type: "snapshot", marks, positions, artistMarks }`. Delta: `{ type, id, value }`. Heartbeats touch no HDD files.
 - `POST /api/profile/marks/:id`: only changed boolean fields (`favorite`, `watchLater`, `watched`), not a stale full profile.

@@ -11,9 +11,8 @@ const QUALITY_TOKENS = new Set([
 
 const TOKEN_CORRECTIONS = new Map([
   ['Aj', 'AJ'],
-  ['Mclane', 'McLane'],
+  ['Xxlayna', 'XXLayna'],
   ['Mack', 'Mack'],
-  ['Mcqueen', 'McQueen'],
   ['Mac', 'Mac']
 ]);
 
@@ -155,6 +154,7 @@ const FILENAME_ALIAS_RULES = [
 
 function titleCaseWord(word) {
   const lower = word.toLowerCase();
+  if (/^mc[a-z]/.test(lower)) return `Mc${lower.charAt(2).toUpperCase()}${lower.slice(3)}`;
   const titled = `${lower.charAt(0).toUpperCase()}${lower.slice(1)}`;
   return TOKEN_CORRECTIONS.get(titled) || titled;
 }
@@ -166,6 +166,7 @@ function splitCamelName(token) {
     .replace(/[^a-zA-Z ]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
+    .replace(/\bMc ([A-Z])/g, 'Mc$1')
     .split(' ')
     .filter(Boolean)
     .map(titleCaseWord)
@@ -193,7 +194,8 @@ function artistsFromT7Path(relativePath) {
 
   for (const part of parts.slice(sceneIndex + 1)) {
     if (QUALITY_TOKENS.has(part.toLowerCase())) break;
-    addArtist(artists, part);
+    if (/^[A-Z][a-z]{2,}$/.test(part)) artists.add(part);
+    else addArtist(artists, part);
   }
 
   return [...artists];
@@ -247,18 +249,79 @@ function artistsFromFilenameAliasRules(movie) {
   return [...new Set(artists)].sort((a, b) => a.localeCompare(b));
 }
 
+const T7_GROUP_FOLDERS = new Set(['ensemble cast', 'unidentified performers']);
+
+function performerFolder(relativePath) {
+  const parts = relativePath.split('/');
+  if (parts[0] !== 't7' || parts.length < 3 || T7_GROUP_FOLDERS.has(parts[1].toLowerCase())) return [];
+  return isLikelyArtistName(parts[1]) ? [parts[1]] : [];
+}
+
+function uniqueArtists(names, lead = []) {
+  const seen = new Map();
+  for (const name of names) if (!seen.has(searchKey(name))) seen.set(searchKey(name), name);
+  const leadKeys = new Set(lead.map(searchKey));
+  return [...seen.values()].sort((a, b) => Number(leadKeys.has(searchKey(b))) - Number(leadKeys.has(searchKey(a))) || a.localeCompare(b));
+}
+
+
 function explicitMovieArtists(movie) {
   const parts = movie.relativePath.split('/');
   const override = ARTIST_OVERRIDES[`${parts[0]}/${parts.at(-1)}`];
   if (override) return override;
 
-  const fromPath = artistsFromT7Path(movie.relativePath).sort((a, b) => a.localeCompare(b));
-  if (fromPath.length) return fromPath;
+  const folder = performerFolder(movie.relativePath);
+  const fromPath = artistsFromT7Path(movie.relativePath);
+  if (fromPath.length) return uniqueArtists([...folder, ...fromPath], folder);
 
-  return [...new Set([
+  return uniqueArtists([
+    ...folder,
     ...artistsFromShortNameRules(movie),
     ...artistsFromFilenameAliasRules(movie)
-  ])].sort((a, b) => a.localeCompare(b));
+  ], folder);
+}
+
+function t7CreditSegment(relativePath) {
+  if (!relativePath.startsWith('t7/')) return '';
+  const head = relativePath.split('/').at(-1).split(/_s\d+_/i)[0];
+  return head.includes('-') ? head.slice(head.lastIndexOf('-') + 1) : '';
+}
+
+const NOT_NAME_WORDS = new Set(['and', 'with', 'the', 'can', 'gets', 'loves', 'likes', 'needs', 'wants', 'takes', 'squirt', 'squirts', 'is', 'big', 'tits', 'cock', 'ass', 'teen', 'step', 'scene', 'part', 'episode']);
+
+function nearName(candidate, known) {
+  const a = searchKey(candidate);
+  return known.some((name) => {
+    const b = searchKey(name);
+    if (a === b || a.startsWith(b) || b.startsWith(a)) return true;
+    if (Math.abs(a.length - b.length) > 1) return false;
+    let edits = 0;
+    for (let i = 0, j = 0; i < a.length || j < b.length;) {
+      if (a[i] === b[j]) { i += 1; j += 1; continue; }
+      edits += 1;
+      if (edits > 1) return false;
+      if (a.length > b.length) i += 1; else if (b.length > a.length) j += 1; else { i += 1; j += 1; }
+    }
+    return true;
+  });
+}
+
+function unknownCredits(segment, knownArtists, cast) {
+  let rest = segment;
+  for (const artist of knownArtists) rest = rest.replace(new RegExp(artist.name.split(' ').join(''), 'i'), ' ');
+  const words = splitCamelName(rest).split(' ').filter(Boolean);
+  if (!words.length || words.length % 2 || words.some((word) => NOT_NAME_WORDS.has(word.toLowerCase()))) return [];
+  const names = [];
+  for (let index = 0; index < words.length; index += 2) names.push(`${words[index]} ${words[index + 1]}`);
+  return names.every((name) => isLikelyArtistName(name) && !nearName(name, cast)) ? names : [];
+}
+
+function castOrder(artists, credited, folders) {
+  const position = (name) => {
+    const at = credited ? credited.indexOf(searchKey(name)) : -1;
+    return at === -1 ? Number.MAX_SAFE_INTEGER : at;
+  };
+  return [...artists].sort((a, b) => Number(folders.has(b)) - Number(folders.has(a)) || position(a) - position(b) || a.localeCompare(b));
 }
 
 function artistsFromKnownNames(movie, knownArtists) {
@@ -284,8 +347,15 @@ export function enrichMoviesWithArtists(movies) {
     .filter((artist) => artist.aliases.length)
     .sort((a, b) => b.aliases[0].length - a.aliases[0].length || a.name.localeCompare(b.name));
 
+  const folderPerformers = new Set(movies.flatMap((movie) => performerFolder(movie.relativePath)));
   return movies.map((movie, index) => {
-    const artists = explicit[index].length ? explicit[index] : artistsFromKnownNames(movie, knownArtists);
+    const segment = t7CreditSegment(movie.relativePath);
+    const credited = searchKey(segment);
+    const named = credited ? knownArtists.filter((artist) => artist.aliases.some((alias) => credited.includes(alias))) : [];
+    const fromCredits = named.length ? [...named.map((artist) => artist.name), ...unknownCredits(segment, named, [...explicit[index], ...knownArtists.map((artist) => artist.name)])] : [];
+    if (!explicit[index].length) return { ...movie, artists: artistsFromKnownNames(movie, knownArtists) };
+    const own = new Set(performerFolder(movie.relativePath));
+    const artists = castOrder(uniqueArtists([...explicit[index], ...fromCredits]), credited, own.size ? own : folderPerformers);
     return { ...movie, artists };
   });
 }

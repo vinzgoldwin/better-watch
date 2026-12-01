@@ -17,6 +17,8 @@ import { streamFile } from './src/lib/stream-file.js';
 import { PlaybackSubtitles } from './src/lib/playback-subtitles.js';
 import { previewStart } from './src/lib/gallery.js';
 import { readCategories } from './src/lib/categories.js';
+import { movieTitle } from './src/lib/titles.js';
+import { CatalogMetadata, applyMetadata } from './src/lib/catalog-metadata.js';
 import {
   ENGLISH_SUB_COLLECTIONS,
   isEnglishSubtitleFile,
@@ -34,6 +36,7 @@ const CACHE_DIR = process.env.CACHE_DIR || join(LIBRARY_ROOT, '.better-watch-cac
 const THUMB_DIR = join(CACHE_DIR, 'thumbs');
 const PREVIEW_DIR = join(CACHE_DIR, 'previews');
 const INDEX_PATH = join(CACHE_DIR, 'index.json');
+const catalogMetadata = new CatalogMetadata(process.env.METADATA_PATH || join(LIBRARY_ROOT, '.better-watch-metadata.json'));
 const playbackSubtitles = new PlaybackSubtitles(LIBRARY_ROOT);
 const browserPlayback = new BrowserPlayback(LIBRARY_ROOT, playbackSubtitles);
 const profile = new SharedProfile(join(process.env.STATE_DIR || join(homedir(), '.local/share/better-watch'), 'profile.json'));
@@ -119,15 +122,8 @@ function readJsonBody(request) {
   });
 }
 
-function cleanTitle(filePath) {
-  const raw = basename(filePath, extname(filePath));
-  return raw
-    .replace(/^missa[_-]?/i, '')
-    .replace(/[_-]?\d{10,}m?(4k16|1080|720)?(_new\d*)?$/i, '')
-    .replace(/[_-]+/g, ' ')
-    .replace(/\bpt(\d+)\b/gi, 'pt $1')
-    .replace(/\s+/g, ' ')
-    .trim();
+function describeMovies(movies) {
+  return enrichMoviesWithArtists(movies.map((movie) => ({ ...movie, title: movieTitle(movie.relativePath) })));
 }
 
 function formatFolder(relativePath) {
@@ -537,7 +533,7 @@ async function loadCachedIndex() {
     const text = await readFile(INDEX_PATH, 'utf8');
     library = JSON.parse(text);
     library.directories = Array.isArray(library.directories) ? library.directories : await listLibraryDirectories();
-    library.movies = Array.isArray(library.movies) ? enrichMoviesWithArtists(library.movies) : [];
+    library.movies = Array.isArray(library.movies) ? describeMovies(library.movies) : [];
     if (library.movies.some((movie) => movie.hasEnglishSub === undefined)) await refreshEnglishSubtitleStatus(library.movies);
   } catch {
     library = {
@@ -642,7 +638,7 @@ async function scanLibrary(scope = '') {
         id,
         path: filePath,
         relativePath,
-        title: cleanTitle(filePath),
+        title: movieTitle(relativePath),
         folder: formatFolder(relativePath),
         topFolder: relativePath.split('/')[0] || 'Root',
         extension: extname(filePath).slice(1).toUpperCase(),
@@ -681,7 +677,7 @@ async function scanLibrary(scope = '') {
     root: LIBRARY_ROOT,
     generatedAt: new Date().toISOString(),
     scanning: false,
-    movies: enrichMoviesWithArtists(movies),
+    movies: describeMovies(movies),
     directories: [...new Set(directories)].sort((a, b) => a.localeCompare(b)),
     errors: library.errors
   };
@@ -871,7 +867,8 @@ async function handleApi(request, response) {
 
   if (url.pathname === '/api/library' && request.method === 'GET') {
     await drivePower.connect();
-    sendJson(response, 200, library);
+    const metadata = await catalogMetadata.current();
+    sendJson(response, 200, { ...library, movies: applyMetadata(library.movies, metadata.movies), folderTitles: metadata.folders });
     return;
   }
 
@@ -882,7 +879,9 @@ async function handleApi(request, response) {
         sendJson(response, 400, { error: 'Choose a folder within the library.' });
         return;
       }
-      const scanRoot = resolve(LIBRARY_ROOT, folder);
+      let scanRoot = resolve(LIBRARY_ROOT, folder);
+      while (scanRoot !== resolve(LIBRARY_ROOT) && !(await stat(scanRoot).then((stats) => stats.isDirectory(), () => false))) scanRoot = dirname(scanRoot);
+      if (scanRoot === resolve(LIBRARY_ROOT)) scanRoot = resolve(LIBRARY_ROOT, folder);
       await readdir(scanRoot);
       if (library.scanning || deletingMovie) {
         sendJson(response, 409, { error: 'A scan is already running.' });
