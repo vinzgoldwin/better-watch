@@ -191,7 +191,7 @@ struct RootView: View {
             if store.showArtists { artistBrowser } else {
                 filters
                 Divider().padding(.top, 16)
-                FilmGrid(movies: store.filtered, collection: store.query.folder, marks: store.marks, positions: store.query.list == .continuing ? store.positions : [:], continuing: store.query.list == .continuing, open: store.open, play: store.play, toggle: store.toggle, delete: { store.deleteCandidate = $0 })
+                FilmGrid(movies: store.filtered, collection: store.query.folder, marks: store.marks, positions: store.query.list == .continuing ? store.positions : [:], continuing: store.query.list == .continuing, open: store.open, play: store.play, toggle: store.toggle, delete: { store.deleteCandidate = $0 }, titles: store.folderTitles)
                     .id("\(store.query.folder)|\(store.query.subfolder)|\(store.query.list.rawValue)|\(store.query.search)|\(store.query.sort.rawValue)|\(store.query.categories.sorted())|\(store.query.artist)")
             }
         }
@@ -359,76 +359,6 @@ struct Cover: View {
             catch { if !Task.isCancelled { failed = true } }
         }
         .onDisappear { image = nil }
-    }
-}
-struct FilmGrid: View {
-    let movies: [Movie]
-    let collection: String
-    let marks: [String: Mark]
-    let positions: [String: ResumePosition]
-    let continuing: Bool
-    let open: (Movie) -> Void
-    let play: (Movie) -> Void
-    let toggle: (Movie, WritableKeyPath<Mark,Bool>) -> Void
-    let delete: (Movie) -> Void
-    @FocusState private var focused: String?
-    var body: some View {
-        GeometryReader { geometry in
-            let count = max(2, Int((geometry.size.width-48)/255))
-            ScrollViewReader { reader in
-                ScrollView {
-                    if movies.isEmpty { ContentUnavailableView(continuing ? "No films to continue" : "No films found", systemImage: continuing ? "play.circle" : "magnifyingglass").padding(.top, 90) }
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 18, alignment: .top), count: count), alignment: .leading, spacing: 24) {
-                        ForEach(movies) { movie in
-                            Button { focused = movie.id; open(movie) } label: {
-                                VStack(alignment: .leading, spacing: 7) {
-                                    Cover(path: movie.thumbnail).overlay(alignment: .bottomTrailing) { Text(movie.minutes).font(.caption).padding(.horizontal, 5).padding(.vertical, 2).background(.black.opacity(0.85)).padding(6) }
-                                        .overlay(alignment: .topLeading) {
-                                            if movie.hasEnglishSub == true {
-                                                Text("English Sub").font(.caption).foregroundStyle(.white)
-                                                    .padding(.horizontal, 5).padding(.vertical, 2)
-                                                    .background(.black.opacity(0.85)).padding(6)
-                                            }
-                                        }
-                                        .overlay(alignment: .bottom) {
-                                            if let position = positions[movie.id], position.fraction > 0 {
-                                                GeometryReader { bar in Rectangle().fill(accent).frame(width: bar.size.width * position.fraction) }.frame(height: 3).background(.gray)
-                                            }
-                                        }
-                                    Text(movie.displayTitle).font(.system(size: 13, weight: .semibold)).lineLimit(2).frame(height: 34, alignment: .topLeading)
-                                    HStack(spacing: 5) {
-                                        if marks[movie.id]?.watched == true { Image(systemName: "checkmark.circle.fill").foregroundStyle(accent) }
-                                        if marks[movie.id]?.favorite == true { Image(systemName: "heart.fill").foregroundStyle(accent) }
-                                        Text(positions[movie.id]?.remaining ?? [movie.location(in: collection),movie.year].filter { !$0.isEmpty }.joined(separator: " · ")).lineLimit(1)
-                                    }.font(.caption).foregroundStyle(.secondary)
-                                }.contentShape(Rectangle())
-                            }.buttonStyle(.plain).focusable().focusEffectDisabled().focused($focused, equals: movie.id).id(movie.id)
-                                .onKeyPress(.space) { open(movie); return .handled }
-                                .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { press in
-                                    guard let i = movies.firstIndex(where: { $0.id == movie.id }) else { return .ignored }
-                                    let delta: Int = switch press.key { case .leftArrow: -1; case .rightArrow: 1; case .upArrow: -count; case .downArrow: count; default: 0 }
-                                    let next = movies[max(0,min(movies.count-1,i+delta))].id
-                                    focused = next; reader.scrollTo(next); return .handled
-                                }
-                                .overlay { if focused == movie.id { Rectangle().stroke(accent,lineWidth: 2).padding(-4) } }
-                                .accessibilityLabel("\(movie.displayTitle), \(movie.facts)\(movie.hasEnglishSub == true ? ", English Sub" : "")")
-                                .contextMenu {
-                                    Button("Quick Look") { open(movie) }; Button("Play Film") { play(movie) }; Divider()
-                                    Button(marks[movie.id]?.favorite == true ? "Remove Favorite" : "Favorite") { toggle(movie, \.favorite) }
-                                    Button(marks[movie.id]?.watchLater == true ? "Remove from Watch Later" : "Watch Later") { toggle(movie, \.watchLater) }
-                                    Button(marks[movie.id]?.watched == true ? "Mark Unwatched" : "Mark Watched") { toggle(movie, \.watched) }; Divider()
-                                    Button("Delete from Disk…", role: .destructive) { delete(movie) }
-                                }
-                        }
-                    }.padding(24)
-                }.onReceive(NotificationCenter.default.publisher(for: .init("BetterWatchRestoreFocus"))) { note in
-                    if let id = note.object as? String, movies.contains(where: { $0.id == id }) {
-                        focused = nil
-                        Task { @MainActor in await Task.yield(); focused = id }
-                    }
-                }
-            }
-        }
     }
 }
 struct QuickLook: View {
