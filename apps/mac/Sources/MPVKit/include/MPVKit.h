@@ -6,6 +6,7 @@ NS_ASSUME_NONNULL_BEGIN
 // Inactive views retain playback state without rendering or periodic snapshots. Call on the main thread.
 - (void)setActive:(BOOL)active;
 - (void)command:(NSArray<NSString *> *)arguments;
+- (void)seekTo:(double)seconds exact:(BOOL)exact sequence:(NSInteger)sequence;
 - (void)shutdown;
 @end
 NS_ASSUME_NONNULL_END

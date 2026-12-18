@@ -69,9 +69,29 @@ class TvNavigationTest {
         compose.onNodeWithTag("tv-play").assertTextContains("Resume 0:30")
         back()
         post("positions/direct", """{"seconds":0,"duration":90}""")
-        compose.waitUntil(5000) { compose.onAllNodesWithText("No films to continue").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(5000) { compose.onAllNodesWithText("No films in progress").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("tv-pick").assertIsNotEnabled()
         compose.onNodeWithTag("tv-search").assertIsFocused()
+    }
+
+    @Test fun backFromAnArtistsFilmsReturnsToArtistsWithThatArtistFocused() {
+        back(); repeat(SavedList.entries.size) { key(Key.DirectionDown) }; key(Key.DirectionCenter)
+        await("tv-artist-1")
+        key(Key.DirectionDown); key(Key.DirectionRight)
+        compose.onNodeWithTag("tv-artist-1").assertIsFocused()
+        key(Key.DirectionCenter)
+        await("tv-back-to-artists")
+        compose.waitUntil(5000) { compose.onAllNodesWithText("18 films").fetchSemanticsNodes().isNotEmpty() }
+        back()
+        await("tv-artist-1")
+        compose.onNodeWithTag("tv-artist-1").assertIsFocused()
+        compose.onAllNodesWithTag("tv-back-to-artists").assertCountEquals(0)
+        compose.onNodeWithText("2 artists").assertExists()
+        key(Key.DirectionCenter)
+        compose.onNodeWithTag("tv-back-to-artists").performClick(); compose.waitForIdle()
+        compose.onNodeWithTag("tv-artist-1").assertIsFocused()
+        back()
+        compose.onNodeWithTag("tv-nav-ALL").assertIsFocused()
     }
 
     @Test fun pickRespectsSearchAndBackRestoresItsRemoteFocus() {
@@ -144,7 +164,7 @@ class TvNavigationTest {
         key(Key.DirectionDown)
         compose.onNodeWithTag("tv-input-submit").assertIsFocused()
         key(Key.DirectionCenter)
-        compose.waitUntil(5000) { compose.onAllNodesWithText("No films found").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(5000) { compose.onAllNodesWithText("No matching films").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("tv-search").assertIsFocused()
         key(Key.DirectionCenter)
         compose.onNodeWithTag("tv-input").performTextReplacement("Direct")

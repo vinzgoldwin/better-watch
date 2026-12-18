@@ -10,9 +10,12 @@ struct PlaybackTrack: Identifiable, Equatable {
     init?(_ value: [String: Any]) {
         guard let id = value["id"] as? Int, let type = value["type"] as? String, type == "audio" || type == "sub" else { return nil }
         self.id = id; self.type = type; selected = value["selected"] as? Bool ?? false
-        let language = value["lang"] as? String ?? ""
+        let code = value["lang"] as? String ?? ""
+        let language = code.isEmpty ? "" : Locale.current.localizedString(forLanguageCode: code) ?? code
         let name = value["title"] as? String ?? ""
-        title = [name, language].filter { !$0.isEmpty }.joined(separator: " · ").isEmpty ? "Track \(id)" : [name, language].filter { !$0.isEmpty }.joined(separator: " · ")
+        let parts = name.localizedCaseInsensitiveContains(language) ? [name] : [name, language]
+        let joined = parts.filter { !$0.isEmpty }.joined(separator: ", ")
+        title = joined.isEmpty ? "Track \(id)" : joined
     }
 }
 
@@ -47,6 +50,7 @@ struct PlaybackTrack: Identifiable, Equatable {
     @Published var ended = false
     @Published var volume: Double
     @Published var muted = false
+    @Published private(set) var saveFailed = false
     @Published var tracks: [PlaybackTrack] = []
     @Published var error: String?
     @Published var subtitleNotice: String?
@@ -55,6 +59,10 @@ struct PlaybackTrack: Identifiable, Equatable {
     private var closed = false
     private var wantsToPlay = true
     private var seekTarget: Double?
+    private var seekOrigin: Double?
+    private var seekGeneration = 0
+    private var lastRelativeSeek = Date.distantPast
+    private var coalescedSeekTask: Task<Void, Never>?
     private var lastSaved = Date.distantPast
     private var lastSavedPosition: ResumePosition?
     private var diagnosticFile: FileHandle?
@@ -79,8 +87,20 @@ struct PlaybackTrack: Identifiable, Equatable {
         ended = state["eof-reached"] as? Bool ?? false
         error = state["error"] as? String
         let reported = state["time-pos"] as? Double ?? position
-        if let seekTarget, abs(reported - seekTarget) > 0.5, error == nil { position = seekTarget }
-        else { seekTarget = nil; position = reported }
+        if let seekTarget, error == nil {
+            if let sequence = state["seek-seq"] as? Int {
+                let engineSeeking = state["seeking"] as? Bool ?? false
+                if coalescedSeekTask != nil || sequence < seekGeneration || engineSeeking { position = seekTarget }
+                else { self.seekTarget = nil; seekOrigin = nil; position = reported }
+            } else if abs(reported - seekTarget) > 0.5 {
+                position = seekTarget
+            } else {
+                coalescedSeekTask?.cancel(); coalescedSeekTask = nil
+                self.seekTarget = nil; seekOrigin = nil; position = reported
+            }
+        } else {
+            seekTarget = nil; seekOrigin = nil; position = reported
+        }
         updateViewingActivity()
         volume = state["volume"] as? Double ?? volume
         muted = state["mute"] as? Bool ?? muted
@@ -117,20 +137,52 @@ struct PlaybackTrack: Identifiable, Equatable {
         save()
         record(["action":"toggle-pause","position":position,"paused":paused])
     }
-    func seek(by seconds: Double) { seek(to: (seekTarget ?? position) + seconds) }
+    func seek(by seconds: Double) {
+        guard duration > 0 else { return }
+        if ended { wantsToPlay = false }
+        let now = Date()
+        let rapid = now.timeIntervalSince(lastRelativeSeek) < 0.18 || coalescedSeekTask != nil
+        if seekOrigin == nil { seekOrigin = position }
+        let target = max(0, min((seekTarget ?? position) + seconds, duration))
+        lastRelativeSeek = now
+        seekTarget = target; position = target
+        coalescedSeekTask?.cancel(); coalescedSeekTask = nil
+        if !rapid {
+            dispatchSeek(to: target, exact: true)
+            return
+        }
+        seekGeneration += 1
+        coalescedSeekTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+            guard let self, !self.closed, let target = self.seekTarget else { return }
+            let exact = abs(target - (self.seekOrigin ?? target)) <= 10
+            self.coalescedSeekTask = nil
+            self.seekOrigin = nil
+            self.dispatchSeek(to: target, exact: exact)
+        }
+    }
     func seek(to seconds: Double) {
         guard duration > 0 else { return }
+        coalescedSeekTask?.cancel(); coalescedSeekTask = nil
+        seekOrigin = nil
         // Seeking away from EOF leaves mpv paused until the user presses Play.
         if ended { wantsToPlay = false }
         let target=max(0,min(seconds,duration))
         seekTarget = target; position = target
-        command(["seek",String(target),"absolute+exact"]); record(["action":"seek-to","seconds":target])
+        dispatchSeek(to: target, exact: target == 0)
+    }
+    private func dispatchSeek(to target: Double, exact: Bool) {
+        seekGeneration += 1
+        surface?.seek(to: target, exact: exact, sequence: seekGeneration)
+        record(["action":"seek-to","seconds":target,"exact":exact])
     }
     func setVolume(_ value: Double) {
         volume = min(100,max(0,value)); command(["set","volume",String(volume)])
+        if muted && volume > 0 { command(["set","mute","no"]) }
         UserDefaults.standard.set(volume,forKey:"playbackVolume")
     }
     func toggleMute() { command(["cycle","mute"]) }
+    func toggleSound() { if volume == 0 { setVolume(40) } else { toggleMute() } }
     func select(_ track: PlaybackTrack) { command(["set",track.type == "audio" ? "aid" : "sid",String(track.id)]) }
     func subtitlesOff() { command(["set","sid","no"]) }
     private func loadSubtitles() {
@@ -145,7 +197,7 @@ struct PlaybackTrack: Identifiable, Equatable {
                     if let path = track["url"] { command(["sub-add",API.url(path).absoluteString,index == 0 ? "select" : "auto",track["title"] ?? "English","eng"]) }
                 }
             } catch {
-                if !Task.isCancelled && !closed { subtitleNotice = "Could not check external English subtitles. \(error.localizedDescription)" }
+                if !Task.isCancelled && !closed { subtitleNotice = "Couldn’t load subtitles" }
             }
         }
     }
@@ -160,11 +212,12 @@ struct PlaybackTrack: Identifiable, Equatable {
         do {
             try PlaybackPositions.shared.save(movie.id, position: position)
             lastSavedPosition = position
-        } catch { self.error = "Could not save playback position: \(error.localizedDescription)" }
+            saveFailed = false
+        } catch { saveFailed = true }
     }
     func close() {
         guard !closed else { return }
-        save(); closed = true; active = false; paused = true; subtitleTask?.cancel(); surface?.shutdown(); surface = nil
+        save(); closed = true; active = false; paused = true; coalescedSeekTask?.cancel(); coalescedSeekTask = nil; subtitleTask?.cancel(); surface?.shutdown(); surface = nil
         if let viewingActivity { ProcessInfo.processInfo.endActivity(viewingActivity); self.viewingActivity=nil }
         record(["action":"closed"]); try? diagnosticFile?.close(); diagnosticFile=nil
     }
@@ -194,6 +247,8 @@ struct MPVSurface: NSViewRepresentable {
 struct FilmPlayer: View {
     @ObservedObject var playback: Playback
     let close: () -> Void
+    let closeTab: () -> Void
+    let retry: () -> Void
     @State private var controls = true
     @State private var showDescription = false
     @State private var showTracks = false
@@ -203,64 +258,92 @@ struct FilmPlayer: View {
     @State private var seeking = false
     @State private var seekPosition = 0.0
     @State private var isFullscreen = false
+    @State private var overControls = false
+    @State private var focusedControls = 0
+    @FocusState private var focusedSlider: Int?
     var body: some View {
         ZStack {
             Color.black
             // Extend only the picture; playback controls stay clear of the window controls.
             MPVSurface(playback:playback).ignoresSafeArea()
-            Color.clear.contentShape(Rectangle()).onTapGesture(count:2) { fullscreen() }.onTapGesture { playback.togglePause(); reveal() }
-            if !playback.loaded || playback.buffering {
-                Text(playback.loaded ? "Buffering…" : "Opening film…").padding(12).background(.black.opacity(0.8))
+            if playback.error != nil { GeometryReader { geometry in Cover(path: playback.movie.thumbnail).scaledToFill().frame(width: geometry.size.width, height: geometry.size.height).scaleEffect(1.2).blur(radius: 40).opacity(0.35).clipped() }.ignoresSafeArea() }
+            ClickCatcher(single: { playback.togglePause(); reveal() }, double: { fullscreen() })
+            if playback.error == nil && (!playback.loaded || playback.buffering) {
+                HStack(spacing:10) { ProgressView().controlSize(.small).tint(.white); Text(playback.loaded ? "Buffering…" : "Opening film…") }
+                    .padding(.horizontal,14).padding(.vertical,10).background(.black.opacity(0.75),in:RoundedRectangle(cornerRadius:8,style:.continuous))
             }
-            if let error = playback.error {
-                VStack(spacing:16) { Text(error).multilineTextAlignment(.center); Button("Return to Library") { exit() } }.padding(24).background(.black.opacity(0.9))
+            if playback.error != nil {
+                VStack(spacing:16) {
+                    VStack(spacing:6) { Text(playback.movie.displayTitle).font(.title3.weight(.semibold)); Text(playback.error == "loading failed" ? "Couldn’t open this film" : "Couldn’t play this film").foregroundStyle(.secondary) }.multilineTextAlignment(.center)
+                    HStack(spacing:10) {
+                        Button { showCursor(); closeTab() } label: { FilterLabel(title:"Close Tab", height:36) }.buttonStyle(QuietButtonStyle(radius:8))
+                        Button("Try Again") { showCursor(); retry() }.buttonStyle(PrimaryButtonStyle()).keyboardShortcut(.defaultAction)
+                    }
+                }
+                    .padding(24).background(raised,in:RoundedRectangle(cornerRadius:12,style:.continuous)).overlay(RoundedRectangle(cornerRadius:12,style:.continuous).strokeBorder(Color.white.opacity(0.08),lineWidth:1))
             }
-            if controls {
+            if controls && playback.error == nil {
                 VStack {
                     HStack {
-                        icon("arrow.left", "Return to Library", action:exit)
-                        Spacer()
-                        if let description = playback.movie.description, !description.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
-                            icon("info.circle","Movie Description") { showDescription.toggle(); reveal() }
-                                .popover(isPresented:$showDescription) {
-                                    ScrollView { VStack(alignment:.leading,spacing:16) { Text(playback.movie.displayTitle).font(.title2.bold()); Text(description).textSelection(.enabled).lineSpacing(5) }.padding(24).frame(width:420,alignment:.leading) }.frame(maxHeight:480)
-                                }
+                        if isFullscreen { icon("arrow.left", "Back to Library (⌘0)", action:exit) }
+                        if let notice = playback.subtitleNotice {
+                            HStack(spacing:10) {
+                                Label(notice, systemImage:"captions.bubble")
+                                Button { playback.retrySubtitles(); reveal() } label: { Text("Try Again").fontWeight(.semibold).foregroundStyle(accent).padding(.horizontal,6).frame(height:24).contentShape(Rectangle()) }.buttonStyle(QuietButtonStyle(radius:5))
+                            }.font(.caption).padding(.leading,10).padding(.trailing,4).padding(.vertical,3).background(.black.opacity(0.6),in:RoundedRectangle(cornerRadius:7,style:.continuous))
                         }
-                    }.padding(24).background(LinearGradient(colors:[.black.opacity(0.75),.clear],startPoint:.top,endPoint:.bottom))
+                        if playback.saveFailed { Label("Couldn’t save your progress", systemImage:"exclamationmark.triangle").font(.caption).padding(.horizontal,10).padding(.vertical,6).background(.black.opacity(0.6),in:RoundedRectangle(cornerRadius:7,style:.continuous)) }
+                        Spacer()
+                    }.padding(24).padding(.top,isFullscreen ? 24 : 0).padding(.bottom,24).background(LinearGradient(colors:[.black.opacity(0.75),.clear],startPoint:.top,endPoint:.bottom)).onHover { overControls = $0; reveal() }
+                    .opacity(showsTopBar ? 1 : 0).allowsHitTesting(showsTopBar)
                     Spacer()
                     VStack(spacing:10) {
-                        HStack(spacing:14) {
+                        HStack(spacing:12) {
+                            Text(playbackTime(shownPosition)).font(.system(size:12,weight:.medium).monospacedDigit()).frame(minWidth:playback.duration >= 3600 ? 54 : 38,alignment:.leading).accessibilityLabel("Time elapsed")
                             Slider(value:Binding(get:{ seeking ? seekPosition : playback.position },set:{ seekPosition=$0; if !seeking { playback.seek(to:$0) } }),in:0...max(1,playback.duration),onEditingChanged:{ editing in
                                 if editing { seekPosition=playback.position }
                                 seeking=editing; reveal()
                                 if !editing { playback.seek(to:seekPosition) }
-                            }).tint(Color(red:1,green:0.35,blue:0.3)).accessibilityLabel("Playback position")
-                            Text(playbackTime(max(0,playback.duration-playback.position))).font(.caption.monospacedDigit()).frame(width:60,alignment:.trailing).accessibilityLabel("Time remaining")
+                            }).tint(accent).focused($focusedSlider, equals: 0).accessibilityLabel("Playback position")
+                            Text("\u{2212}" + playbackTime(max(0,playback.duration-shownPosition))).font(.system(size:12,weight:.medium).monospacedDigit()).frame(minWidth:playback.duration >= 3600 ? 60 : 44,alignment:.trailing).accessibilityLabel("Time remaining")
                         }
-                        HStack(spacing:22) {
-                            icon(playback.paused || playback.ended ? "play.fill" : "pause.fill",playback.paused || playback.ended ? "Play" : "Pause") { playback.togglePause(); reveal() }
-                            icon("gobackward.5","Back 5 seconds") { playback.seek(by:-5); reveal() }
-                            icon("goforward.5","Forward 5 seconds") { playback.seek(by:5); reveal() }
+                        HStack(spacing:16) {
+                          HStack(spacing:10) {
+                            icon(playback.ended ? "arrow.counterclockwise" : playback.paused ? "play.fill" : "pause.fill",playback.ended ? "Replay (Space)" : playback.paused ? "Play (Space)" : "Pause (Space)") { playback.togglePause(); reveal() }
+                            icon("gobackward.5","Back 5 seconds (←)") { playback.seek(by:-5); reveal() }
+                            icon("goforward.5","Forward 5 seconds (→)") { playback.seek(by:5); reveal() }
                             HStack(spacing:8) {
-                                icon(playback.muted || playback.volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill","Mute / Unmute") { playback.toggleMute(); reveal() }
-                                Slider(value:Binding(get:{playback.volume},set:{playback.setVolume($0);reveal()}),in:0...100).frame(width:80).tint(.white).accessibilityLabel("Volume")
+                                icon(playback.muted || playback.volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill",playback.muted || playback.volume == 0 ? "Unmute (M)" : "Mute (M)") { playback.toggleSound(); reveal() }
+                                Slider(value:Binding(get:{playback.muted ? 0 : playback.volume},set:{playback.setVolume($0);reveal()}),in:0...100).frame(width:100).tint(accent).focused($focusedSlider, equals: 1).accessibilityLabel("Volume")
+                            }.padding(.leading,12)
+                          }.frame(maxWidth:.infinity,alignment:.leading)
+                            HStack(alignment:.firstTextBaseline,spacing:8) {
+                                Text(playback.movie.displayTitle).font(.system(size:15,weight:.semibold)).lineLimit(1).truncationMode(.tail)
+                                if !playback.movie.year.isEmpty { Text(playback.movie.year).font(.system(size:13)).foregroundStyle(.white.opacity(0.6)).monospacedDigit().fixedSize() }
                             }
-                            Spacer(minLength:4)
-                            Text(playback.movie.displayTitle).font(.callout.weight(.medium)).lineLimit(1)
-                            Spacer(minLength:4)
-                            icon("captions.bubble","Audio and Subtitles") { showTracks.toggle(); reveal() }
-                                .popover(isPresented:$showTracks) { trackPicker }
-                            icon("arrow.up.left.and.arrow.down.right","Toggle Fullscreen") { fullscreen(); reveal() }
-                        }
-                    }.padding(24).padding(.top,28).background(LinearGradient(colors:[.clear,.black.opacity(0.9)],startPoint:.top,endPoint:.bottom))
+                          HStack(spacing:10) {
+                            if let description = playback.movie.description, !description.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+                                icon("info.circle","Description (I)") { showDescription.toggle(); reveal() }
+                                    .popover(isPresented:$showDescription, attachmentAnchor:aboveTimeline, arrowEdge:.bottom) {
+                                        ScrollView { VStack(alignment:.leading,spacing:12) { Text(playback.movie.displayTitle).font(.title2.bold()); Text(playback.movie.facts).foregroundStyle(.secondary); Text(description).textSelection(.enabled).lineSpacing(5).padding(.top,4) }.padding(24).frame(width:400,alignment:.leading) }.frame(maxHeight:480).presentationBackground(raised)
+                                    }
+                            }
+                            icon(playback.tracks.contains { $0.type == "sub" && $0.selected } ? "captions.bubble.fill" : "captions.bubble","Audio and subtitles (C)") { showTracks.toggle(); reveal() }
+                                .popover(isPresented:$showTracks, attachmentAnchor:aboveTimeline, arrowEdge:.bottom) { trackPicker }
+                            icon(isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",isFullscreen ? "Exit full screen (F)" : "Enter full screen (F)") { fullscreen(); reveal() }
+                          }.frame(maxWidth:.infinity,alignment:.trailing)
+                        }.padding(.horizontal,-9)
+                    }.environment(\.controlFocus) { focusedControls = max(0, focusedControls + ($0 ? 1 : -1)) }.shadow(color:.black.opacity(0.5),radius:3,y:1).padding(.horizontal,24).padding(.bottom,20).padding(.top,56).background(LinearGradient(stops:[.init(color:.clear,location:0),.init(color:.black.opacity(0.55),location:0.45),.init(color:.black.opacity(0.9),location:1)],startPoint:.top,endPoint:.bottom)).onHover { overControls = $0; reveal() }
                 }
                 .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.top)
                 // The hidden fullscreen title bar must not push the top controls down.
                 // In a normal window, keep them below the native window buttons.
                 .ignoresSafeArea(.container,edges:isFullscreen ? .top : [])
+                .transition(.opacity)
             }
         }
         .foregroundStyle(.white).background(.black)
+        .animation(.easeOut(duration:0.18), value:controls)
         .onContinuousHover { phase in if case .active = phase { reveal() } }
         .onAppear {
             isFullscreen = (playback.surface?.window ?? NSApp.keyWindow)?.styleMask.contains(.fullScreen) == true
@@ -272,6 +355,8 @@ struct FilmPlayer: View {
         }
         .onChange(of:showDescription) { _,_ in reveal() }
         .onChange(of:showTracks) { _,_ in reveal() }
+        .onChange(of:focusedControls) { _,_ in reveal() }
+        .onChange(of:focusedSlider) { _,_ in reveal() }
         .onReceive(NotificationCenter.default.publisher(for:NSApplication.didResignActiveNotification)) { _ in showCursor() }
         .onReceive(NotificationCenter.default.publisher(for:NSWindow.didEnterFullScreenNotification)) { notification in
             if notification.object as? NSWindow === playback.surface?.window { isFullscreen = true }
@@ -282,34 +367,45 @@ struct FilmPlayer: View {
     }
     private var trackPicker: some View {
         ScrollView {
-            VStack(alignment:.leading,spacing:12) {
-                Text("Audio").font(.headline)
-                ForEach(playback.tracks.filter{$0.type == "audio"}) { track in trackButton(track) }
-                Divider()
-                Text("Subtitles").font(.headline)
-                Button { playback.subtitlesOff() } label: { Label("Off",systemImage:playback.tracks.contains{$0.type == "sub" && $0.selected} ? "circle" : "checkmark.circle.fill") }.buttonStyle(.plain)
-                ForEach(playback.tracks.filter{$0.type == "sub"}) { track in trackButton(track) }
-                if !playback.tracks.contains(where:{$0.type == "sub"}) { Text("No subtitle tracks found").font(.caption).foregroundStyle(.secondary) }
-                if let notice = playback.subtitleNotice { Text(notice).font(.caption); Button("Retry Subtitle Search") { playback.retrySubtitles() } }
-            }.padding(20).frame(width:350,alignment:.leading)
-        }.frame(maxHeight:430)
+            VStack(alignment:.leading,spacing:8) {
+                let audio = playback.tracks.filter{$0.type == "audio"}, subs = playback.tracks.filter{$0.type == "sub"}
+                if !audio.isEmpty {
+                    Text("Audio").font(.headline)
+                    ForEach(audio) { track in trackButton(track.title, selected:track.selected) { playback.select(track) } }
+                }
+                Text("Subtitles").font(.headline).padding(.top,audio.isEmpty ? 0 : 10)
+                trackButton("Off", selected:!subs.contains{$0.selected}) { playback.subtitlesOff() }
+                ForEach(subs) { track in trackButton(track.title, selected:track.selected) { playback.select(track) } }
+                if let notice = playback.subtitleNotice { Text(notice).font(.caption).foregroundStyle(.secondary); Button { playback.retrySubtitles() } label: { FilterLabel(title: "Try Again") }.buttonStyle(QuietButtonStyle()) }
+            }.padding(18).frame(width:320,alignment:.leading)
+        }.frame(maxHeight:430).presentationBackground(raised)
     }
-    private func trackButton(_ track:PlaybackTrack) -> some View {
-        Button { playback.select(track) } label: { Label(track.title,systemImage:track.selected ? "checkmark.circle.fill" : "circle").frame(maxWidth:.infinity,alignment:.leading) }.buttonStyle(.plain).accessibilityAddTraits(track.selected ? .isSelected : [])
+    private func trackButton(_ title:String, selected:Bool, action:@escaping () -> Void) -> some View {
+        Button(action:action) {
+            HStack(spacing:8) {
+                Image(systemName:"checkmark").font(.system(size:12,weight:.semibold)).frame(width:14).opacity(selected ? 1 : 0)
+                Text(title).lineLimit(1)
+            }.foregroundStyle(selected ? accent : .primary).padding(.horizontal,8)
+                .frame(maxWidth:.infinity,minHeight:28,alignment:.leading).contentShape(Rectangle())
+        }.buttonStyle(QuietButtonStyle()).accessibilityAddTraits(selected ? .isSelected : [])
     }
     private func icon(_ symbol:String,_ label:String,action:@escaping ()->Void) -> some View {
-        Button(action:action) { Image(systemName:symbol).font(.system(size:22,weight:.medium)).frame(width:30,height:32).contentShape(Rectangle()) }.buttonStyle(.plain).help(label).accessibilityLabel(label)
+        Button(action:action) { Image(systemName:symbol).font(.system(size:20,weight:.medium)).frame(width:36,height:36).contentShape(Rectangle()) }.buttonStyle(QuietButtonStyle()).help(label).accessibilityLabel(label)
     }
+    private var aboveTimeline: PopoverAttachmentAnchor { .rect(.rect(CGRect(x:0,y:-38,width:36,height:74))) }
+    private var showsTopBar: Bool { isFullscreen || playback.subtitleNotice != nil || playback.saveFailed }
+    private var shownPosition: Double { seeking ? seekPosition : playback.position }
     private func reveal() {
         guard playback.active else { return }
         controls=true; showCursor(); hideTask?.cancel()
         hideTask=Task { @MainActor in
             do { try await Task.sleep(for:.seconds(3)) } catch { return }
-            guard !showDescription, !showTracks, !seeking, playback.error == nil else { return }
+            guard !showDescription, !showTracks, !seeking, !overControls, focusedControls == 0, focusedSlider == nil, playback.error == nil else { return }
             controls=false
             if playback.surface?.window?.isKeyWindow == true { NSCursor.hide(); cursorHidden=true }
         }
     }
+    private var hasDescription: Bool { !(playback.movie.description ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private func showCursor() { if cursorHidden { NSCursor.unhide(); cursorHidden=false } }
     private func deactivateControls() {
         hideTask?.cancel(); hideTask = nil
@@ -328,8 +424,19 @@ struct FilmPlayer: View {
         eventMonitor=NSEvent.addLocalMonitorForEvents(matching:[.keyDown,.mouseMoved,.leftMouseDown]) { event in
             guard playback.active, event.window == playback.surface?.window else { return event }
             if event.type != .keyDown { reveal(); return event }
-            if showDescription || showTracks { return event }
             guard event.modifierFlags.intersection([.command,.control,.option]).isEmpty else { return event }
+            if playback.error != nil {
+                if event.keyCode == 53 { showCursor(); closeTab(); return nil }
+                return event
+            }
+            switch event.charactersIgnoringModifiers?.lowercased() {
+            case "c": showDescription = false; showTracks.toggle(); reveal(); return nil
+            case "i" where hasDescription: showTracks = false; showDescription.toggle(); reveal(); return nil
+            default: break
+            }
+            if showDescription || showTracks { return event }
+            let sliderKeys: Set<UInt16> = [123, 124, 125, 126]
+            if event.keyCode == 48 || focusedSlider != nil && sliderKeys.contains(event.keyCode) || (focusedControls > 0 || PlaybackTabBar.focusedControls > 0) && event.keyCode == 49 { reveal(); return event }
             switch event.keyCode {
             // Arrow-key seeking leaves the overlay and its hide timer unchanged.
             case 123: playback.seek(by:-5); return nil
@@ -342,7 +449,7 @@ struct FilmPlayer: View {
             default:
                 switch event.charactersIgnoringModifiers?.lowercased() {
                 case "f": fullscreen()
-                case "m": playback.toggleMute()
+                case "m": playback.toggleSound()
                 default: return event
                 }
             }
@@ -353,4 +460,27 @@ struct FilmPlayer: View {
 func playbackTime(_ seconds:Double) -> String {
     let value=Int(max(0,seconds.isFinite ? seconds : 0))
     return value >= 3600 ? String(format:"%d:%02d:%02d",value/3600,(value/60)%60,value%60) : String(format:"%d:%02d",value/60,value%60)
+}
+
+struct ClickCatcher: NSViewRepresentable {
+    let single: () -> Void
+    let double: () -> Void
+    final class Catcher: NSView {
+        var single: () -> Void = {}
+        var double: () -> Void = {}
+        private var pending: DispatchWorkItem?
+        override func mouseDown(with event: NSEvent) {
+            window?.makeFirstResponder(nil)
+            pending?.cancel(); pending = nil
+            if event.clickCount == 2 { double() }
+            else if event.clickCount == 1 {
+                let work = DispatchWorkItem { [weak self] in self?.pending = nil; self?.single() }
+                pending = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + NSEvent.doubleClickInterval, execute: work)
+            }
+        }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    }
+    func makeNSView(context: Context) -> Catcher { let view = Catcher(); view.single = single; view.double = double; return view }
+    func updateNSView(_ view: Catcher, context: Context) { view.single = single; view.double = double }
 }

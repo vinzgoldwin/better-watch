@@ -11,17 +11,27 @@ import UniformTypeIdentifiers
     @Published private(set) var filtering = false
     @Published private(set) var picking = false
     @Published var folders: [String] = []
+    @Published private(set) var folderCounts: [String: Int] = [:]
     @Published var directories: [String] = []
     @Published private(set) var artistIndex = ArtistIndex()
     @Published private(set) var folderScope: [Movie] = []
     @Published private(set) var folderTitles: [String: String] = [:]
     @Published private(set) var artistPhotos: [String: String] = [:]
+    @Published private(set) var storage: DriveStorage?
+    @Published private(set) var lastArtist = ""
     private var artistScope: String?
     @Published var categoryOptions: [(name: String, key: String, count: Int)] = []
     @Published var marks: [String: Mark] = [:]
     @Published var query = FilmQuery() { didSet { updateResults() } }
-    @Published var selected: Movie? { didSet { if let selected { lastSelectedID = selected.id; positions = SharedLibrary.shared.positions } } }
-    var lastSelectedID: String?
+    @Published var selected: Movie? { didSet { if let selected { lastSelectedID = selected.id; NotificationCenter.default.post(name: .init("BetterWatchSelectFilm"), object: selected.id) } } }
+    @Published var lastSelectedID: String?
+    private var lastSearch = ""
+    var markTarget: Movie? {
+        if let playback { return playback.movie }
+        if let selected { return selected }
+        if showArtists || phase != .running { return nil }
+        return lastSelectedID.flatMap { id in filtered.first { $0.id == id } }
+    }
     @Published var error: String?
     @Published private(set) var playbacks: [Playback] = []
     @Published private(set) var playback: Playback?
@@ -30,9 +40,11 @@ import UniformTypeIdentifiers
     @Published var showArtists = false
     @Published var artistSearch = ""
     @Published var confirmStop = false
+    @Published var confirmReconnect = false
     @Published var confirmCleanup = false
     @Published var deleteCandidate: Movie?
     @Published var notice: String?
+    @Published private(set) var syncPaused = false
     private var filterTask: Task<Void, Never>?
     private var scanTask: Task<Void, Never>?
     private var requestTask: Task<Void, Never>?
@@ -47,10 +59,11 @@ import UniformTypeIdentifiers
         // Only the progress view and open details observe playback broadcasts.
         SharedLibrary.shared.onPositions = { [weak self] values in
             guard let self, self.playback == nil else { return }
-            if self.query.list == .continuing { self.positions = values; self.updateResults() }
-            else if self.selected != nil { self.positions = values }
+            self.positions = values
+            if self.query.list == .continuing { self.updateResults() }
         }
-        SharedLibrary.shared.onError = { [weak self] message in self?.notice = message }
+        SharedLibrary.shared.onError = { [weak self] _ in self?.syncPaused = true }
+        SharedLibrary.shared.onConnected = { [weak self] in self?.syncPaused = false }
     }
     var heading: String { !query.artist.isEmpty ? query.artist : !query.folder.isEmpty ? query.folder : query.list.rawValue }
     var scope: String { query.subfolder.isEmpty ? query.folder : query.subfolder }
@@ -64,15 +77,16 @@ import UniformTypeIdentifiers
         requestTask = Task {
             do {
                 try await Remote.start()
+                async let libraryData = API.data("/api/library?artists=1")
                 try await SharedLibrary.shared.connect(localMarks: marks)
-                if !stopWhenStarted { try await refresh() }
+                if !stopWhenStarted { try await applyLibraryData(try await libraryData) }
                 if stopWhenStarted { SharedLibrary.shared.disconnect(); try await Remote.stop(); movies = []; filtered = []; phase = .stopped }
                 else { phase = .running }
             } catch {
                 let failure = error.localizedDescription
                 SharedLibrary.shared.disconnect()
                 do { try await Remote.stop(); phase = .stopped; self.error = failure }
-                catch { phase = .running; self.error = failure + "\nCould not disconnect. Try reconnecting." }
+                catch { phase = .running; self.error = failure + "\nCouldn’t disconnect. Try reconnecting." }
             }
         }
     }
@@ -93,16 +107,22 @@ import UniformTypeIdentifiers
             SharedLibrary.shared.disconnect()
             try await Remote.stop()
             await Covers.shared.clear()
-            movies = []; filtered = []; folders = []; directories = []; artistIndex = ArtistIndex(); artistScope = nil; categoryOptions = []
+            movies = []; filtered = []; folders = []; directories = []; storage = nil; artistIndex = ArtistIndex(); artistScope = nil; categoryOptions = []
             scanning = false; phase = .stopped; return true
-        } catch { phase = .running; self.error = "Could not disconnect: \(error.localizedDescription)"; return false }
+        } catch { phase = .running; self.error = "Couldn’t disconnect. \(error.localizedDescription)"; return false }
     }
     func refresh() async throws {
         let data = try await API.data("/api/library?artists=1")
+        try await applyLibraryData(data)
+    }
+    private func applyLibraryData(_ data: Data) async throws {
+        async let storage = try? JSONDecoder().decode(DriveStorage.self, from: API.data("/api/storage"))
         let library = try await Task.detached { try JSONDecoder().decode(Library.self, from: data) }.value
         try Task.checkCancellation()
+        self.storage = await storage
         movies = library.movies; directories = library.directories; folderTitles = library.folderTitles ?? [:]; artistPhotos = library.artistPhotos ?? [:]
         folders = Array(Set(movies.map(\.topFolder))).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        folderCounts = Dictionary(movies.map { ($0.topFolder, 1) }, uniquingKeysWith: +)
         artistScope = nil
         scanning = library.scanning; updateResults()
         await filterTask?.value
@@ -114,13 +134,15 @@ import UniformTypeIdentifiers
             artistIndex = ArtistIndex(query.folder.isEmpty ? movies : movies.filter { $0.topFolder == query.folder })
         }
         filtering = true
+        let debounce = query.search != lastSearch
+        lastSearch = query.search
         let positions = SharedLibrary.shared.positions
-        if query.list == .continuing { self.positions = positions }
+        self.positions = positions
         filterTask?.cancel(); generation += 1
         let token = generation, query = query, movies = movies, marks = marks
         filterTask = Task {
             do {
-                try await Task.sleep(for: .milliseconds(120))
+                if debounce { try await Task.sleep(for: .milliseconds(120)) }
                 let result = await Task.detached(priority: .userInitiated) { () -> ([Movie], [(String, String, Int)], [Movie]) in
                     let scope = query.apply(movies, marks: marks, positions: positions, includeCategories: false)
                     let films = scope.filter(query.matchesCategories)
@@ -135,7 +157,7 @@ import UniformTypeIdentifiers
     func chooseList(_ list: SavedList) { showArtists = false; query = FilmQuery(list: list) }
     func chooseCategory(_ category: String) { selected = nil; picking = false; query.categories = [category.lowercased()]; query.search = ""; query.subfolder = ""; query.artist = "" }
     func chooseArtist(_ artist: String) {
-        showArtists = false; picking = false
+        showArtists = false; picking = false; lastArtist = artist
         if query.folder.isEmpty { query = FilmQuery(artist: artist) }
         else { query.artist = artist; query.subfolder = ""; query.search = ""; query.categories = [] }
     }
@@ -147,6 +169,7 @@ import UniformTypeIdentifiers
     }
     func folderHome(of movie: Movie) -> String { FolderBrowser.home(of: movie.folder, root: movie.topFolder, in: movies) }
     func chooseCast(_ artist: String) { selected = nil; chooseArtist(artist) }
+    func backToArtists() { picking = false; query.artist = ""; showArtists = true }
     var canPick: Bool { !filtering && filtered.contains { marks[$0.id]?.watched != true } }
     func open(_ movie: Movie) { picking = false; selected = movie }
     func pick() {
@@ -163,18 +186,18 @@ import UniformTypeIdentifiers
         do {
             try FileManager.default.createDirectory(at: marksURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(marks).write(to: marksURL, options: .atomic)
-        } catch { self.error = "Could not save your lists: \(error.localizedDescription)" }
+        } catch { self.error = "Couldn’t save film lists. \(error.localizedDescription)" }
     }
     func importMarks() {
-        let panel = NSOpenPanel(); panel.allowedContentTypes = [.json]; panel.canChooseDirectories = false
+        let panel = NSOpenPanel(); panel.allowedContentTypes = [.json]; panel.canChooseDirectories = false; panel.prompt = "Import"
         panel.begin { [weak self] result in
             guard result == .OK, let url = panel.url else { return }
             Task { @MainActor in
-                do {
-                    let data = try Data(contentsOf: url)
-                    let imported = try JSONDecoder().decode([String: Mark].self, from: data)
-                    try await SharedLibrary.shared.importMarks(imported)
-                } catch { self?.error = "Choose a Better Watch movie-lists JSON export." }
+                guard let data = try? Data(contentsOf: url), let imported = try? JSONDecoder().decode([String: Mark].self, from: data) else {
+                    self?.error = "Couldn’t import film lists. This file isn’t a Better Watch list."; return
+                }
+                do { try await SharedLibrary.shared.importMarks(imported); self?.notice = "Imported film lists." }
+                catch { self?.error = "Couldn’t import film lists. \(error.localizedDescription)" }
             }
         }
     }
@@ -182,7 +205,11 @@ import UniformTypeIdentifiers
         guard phase == .running else { return }
         playbackTask?.cancel(); selected = nil
         if let existing = playbacks.first(where: { $0.movie.id == movie.id }) { selectPlayback(existing); return }
-        guard playbacks.count < 3 else { error = "Close a video tab before opening another. You can keep up to 3 videos open."; return }
+        guard playbacks.count < 3 else { error = "Close a film tab first. Up to 3 films can be open at once."; return }
+        if SharedLibrary.shared.isLive {
+            openPlayback(movie, sharedPosition: SharedLibrary.shared.positions[movie.id])
+            return
+        }
         playbackTask = Task {
             do {
                 try await SharedLibrary.shared.refresh()
@@ -195,7 +222,7 @@ import UniformTypeIdentifiers
     func openPlayback(_ movie: Movie, sharedPosition: ResumePosition?) {
         guard phase == .running else { return }
         if let existing = playbacks.first(where: { $0.movie.id == movie.id }) { selectPlayback(existing); return }
-        guard playbacks.count < 3 else { error = "Close a video tab before opening another. You can keep up to 3 videos open."; return }
+        guard playbacks.count < 3 else { error = "Close a film tab first. Up to 3 films can be open at once."; return }
         let next = Playback(movie: movie, sharedPosition: sharedPosition)
         playbacks.append(next)
         selectPlayback(next)
@@ -226,6 +253,7 @@ import UniformTypeIdentifiers
         if playback === item { selectPlayback(playbacks.isEmpty ? nil : playbacks[min(index, playbacks.count - 1)]) }
     }
     func closeCurrentPlayback() { if let playback { closePlayback(playback) } }
+    func closeOtherPlaybacks() { guard playback != nil else { return }; for item in playbacks where item !== playback { closePlayback(item) } }
     func closeAllPlayback() {
         playbackTask?.cancel(); playbackTask = nil
         playbacks.forEach { $0.close() }
@@ -255,7 +283,7 @@ import UniformTypeIdentifiers
     }
     func cleanup() {
         requestTask = Task {
-            do { _ = try await API.data("/api/sidecars/cleanup", body:["confirm":"remove-appledouble-sidecars"]); notice = "Sidecar cleanup completed." }
+            do { _ = try await API.data("/api/sidecars/cleanup", body:["confirm":"remove-appledouble-sidecars"]); notice = "Removed macOS metadata files." }
             catch { self.error = error.localizedDescription }
         }
     }

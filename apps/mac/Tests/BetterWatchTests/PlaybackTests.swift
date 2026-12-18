@@ -115,6 +115,31 @@ final class PlaybackTests: XCTestCase {
         XCTAssertEqual(playback.position, 111.2, "An engine error releases the pending seek")
         playback.close()
     }
+    @MainActor func testKeyframeSeekAdoptsLandedPositionWhenEngineFinishes() async {
+        let playback = Playback(movie: movie("keyframe-seek"))
+        playback.receive(["time-pos": 10.0, "duration": 600.0, "seek-seq": 0, "seeking": false])
+        playback.seek(to: 247.5)
+        XCTAssertEqual(playback.position, 247.5)
+        playback.receive(["time-pos": 10.2, "seek-seq": 0, "seeking": false])
+        XCTAssertEqual(playback.position, 247.5)
+        playback.receive(["time-pos": 10.2, "seek-seq": 1, "seeking": true])
+        XCTAssertEqual(playback.position, 247.5)
+        playback.receive(["time-pos": 240.0, "seek-seq": 1, "seeking": false])
+        XCTAssertEqual(playback.position, 240.0)
+        playback.close()
+    }
+    @MainActor func testRapidRelativeSeeksHoldTargetUntilCoalescedSeekCompletes() async throws {
+        let playback = Playback(movie: movie("rapid-seek"))
+        playback.receive(["time-pos": 100.0, "duration": 600.0, "seek-seq": 0, "seeking": false])
+        for _ in 0..<6 { playback.seek(by: 5) }
+        XCTAssertEqual(playback.position, 130.0)
+        playback.receive(["time-pos": 105.0, "seek-seq": 1, "seeking": false])
+        XCTAssertEqual(playback.position, 130.0)
+        try await Task.sleep(for: .milliseconds(120))
+        playback.receive(["time-pos": 128.0, "seek-seq": 7, "seeking": false])
+        XCTAssertEqual(playback.position, 128.0)
+        playback.close()
+    }
     func testResumeBoundaries() {
         XCTAssertEqual(ResumePosition.validStart(nil),0)
         XCTAssertEqual(ResumePosition.validStart(.init(seconds:120,duration:600)),120)
@@ -124,7 +149,9 @@ final class PlaybackTests: XCTestCase {
     }
     func testTrackSelectionAndMissingMetadata() {
         let track = PlaybackTrack(["id":2,"type":"sub","lang":"eng","selected":true])
-        XCTAssertEqual(track?.title,"eng"); XCTAssertEqual(track?.selected,true)
+        let english = Locale.current.localizedString(forLanguageCode: "eng")
+        XCTAssertEqual(track?.title,english); XCTAssertEqual(track?.selected,true)
+        XCTAssertEqual(PlaybackTrack(["id":3,"type":"sub","lang":"eng","title":"\(english ?? "") SDH"])?.title,"\(english ?? "") SDH","A title that already names the language is not repeated")
         XCTAssertEqual(PlaybackTrack(["id":1,"type":"audio"])?.title,"Track 1")
         XCTAssertNil(PlaybackTrack(["id":1,"type":"video"]))
     }

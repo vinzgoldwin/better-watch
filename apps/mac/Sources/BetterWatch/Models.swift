@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 struct Movie: Codable, Identifiable, Hashable {
     let id: String
@@ -21,8 +22,8 @@ struct Movie: Codable, Identifiable, Hashable {
     var year: String { String((releaseDate ?? "").prefix(4)) }
     var resolution: String { height.map { "\($0)p" } ?? "" }
     var facts: String { [year, minutes, resolution].filter { !$0.isEmpty }.joined(separator: ", ") }
-    func byline(in collection: String, titles: [String: String] = [:]) -> String {
-        [artists?.isEmpty == false ? artists!.joined(separator: ", ") : location(in: collection).isEmpty ? "" : FolderBrowser.leaf(folder, titles: titles), year].filter { !$0.isEmpty }.joined(separator: ", ")
+    func byline(excluding artist: String = "") -> String {
+        [(artists ?? []).filter { $0 != artist }.joined(separator: ", "), year].filter { !$0.isEmpty }.joined(separator: ", ")
     }
     func location(in collection: String) -> String {
         guard !collection.isEmpty else { return folder }
@@ -30,6 +31,22 @@ struct Movie: Codable, Identifiable, Hashable {
     }
 }
 struct Library: Decodable { var movies: [Movie]; var directories: [String]; var scanning: Bool; var folderTitles: [String: String]?; var artistPhotos: [String: String]? }
+struct DriveStorage: Decodable, Equatable {
+    let free: Int64; let total: Int64
+    var used: Double { total > 0 ? min(1, max(0, Double(total - free) / Double(total))) : 0 }
+    var label: String { "\(ByteCountFormatter.string(fromByteCount: free, countStyle: .file)) free of \(ByteCountFormatter.string(fromByteCount: total, countStyle: .file))" }
+}
+struct StorageMeter: View {
+    let storage: DriveStorage
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Label(storage.label, systemImage: "externaldrive").font(.caption).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+            GeometryReader { proxy in
+                Capsule().fill(Color.white.opacity(0.1)).overlay(alignment: .leading) { Capsule().fill(Color.white.opacity(0.45)).frame(width: proxy.size.width * storage.used) }
+            }.frame(height: 4)
+        }.accessibilityElement(children: .combine)
+    }
+}
 struct Mark: Codable {
     var favorite = false; var watchLater = false; var watched = false
     init(favorite: Bool = false, watchLater: Bool = false, watched: Bool = false) { self.favorite = favorite; self.watchLater = watchLater; self.watched = watched }

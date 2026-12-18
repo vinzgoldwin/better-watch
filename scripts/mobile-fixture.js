@@ -24,11 +24,12 @@ try {
       id: index === 0 ? 'compatible' : index === 1 ? 'direct' : `film-${String(index).padStart(2, '0')}`,
       title, path: index === 0 ? compatible : direct, relativePath: `Cinema/${title}.${index === 0 ? 'mkv' : 'mp4'}`,
       folder: 'Cinema', topFolder: 'Cinema', duration: 90, height: 360, size, releaseDate: '2025-01-01',
-      categories: [index % 2 ? 'Drama' : 'Adventure'], artists: ['Test Artist'], thumbnail: '/thumbs/fixture.jpg', hasEnglishSub: index === 0,
+      categories: [index % 2 ? 'Drama' : 'Adventure'], thumbnail: '/thumbs/fixture.jpg', hasEnglishSub: index === 0,
       description: 'A generated test film.'
     };
   });
   await writeFile(join(cache, 'index.json'), JSON.stringify({ root, generatedAt: 'fixture', movies, directories: ['Cinema'], scanning: false, errors: [] }));
+  await writeFile(join(root, '.better-watch-metadata.json'), JSON.stringify({ movies: Object.fromEntries(movies.map((movie, index) => [movie.id, { artists: index % 2 ? ['Maya Torres', 'Daniel Reyes'] : ['Maya Torres'] }])) }));
   server = spawn(process.execPath, ['server.js'], { cwd: new URL('..', import.meta.url), env: { ...process.env, LIBRARY_ROOT: root, STATE_DIR: join(directory, 'state'), HOST: '127.0.0.1', PORT: process.env.PORT || '3399', LISTEN_PID: '', LISTEN_FDS: '' }, stdio: 'inherit' });
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => server?.kill(signal));
   console.log(`Isolated native test library: ${directory}`);

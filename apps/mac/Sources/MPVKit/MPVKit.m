@@ -8,6 +8,7 @@
 #include <mach/mach_time.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <string.h>
 
 @interface MPVVideoLayer : CAOpenGLLayer
 @property(nonatomic, weak) MPVVideoView *video;
@@ -42,7 +43,8 @@
     dispatch_queue_t _engine;
     dispatch_source_t _timer;
     void (^_snapshot)(NSDictionary *);
-    BOOL _closed, _loaded;
+    BOOL _closed, _loaded, _seeking;
+    NSInteger _seekSequence, _seekReplied;
     NSString *_error;
     atomic_bool _active, _frameQueued, _framePending, _redraw, _eventsQueued;
     _Atomic double _nextDisplay, _refreshPeriod;
@@ -108,13 +110,17 @@ static void eventWakeup(void *context) {
     dispatch_async(_engine, ^{
         self->_mpv = mpv_create();
         if (!self->_mpv) { [self fail:@"Could not create the playback engine."]; return; }
-        NSDictionary *options = @{@"vo":@"libmpv", @"hwdec":@"no", @"config":@"no", @"terminal":@"no", @"input-default-bindings":@"no", @"input-vo-keyboard":@"no", @"osc":@"no", @"osd-level":@"0", @"keep-open":@"yes", @"idle":@"yes", @"cache":@"yes", @"cache-on-disk":@"no", @"demuxer-max-bytes":@"1GiB", @"demuxer-max-back-bytes":@"256MiB", @"demuxer-readahead-secs":@"600", @"cache-secs":@"600", @"cache-pause-wait":@"1", @"network-timeout":@"15", @"slang":@"en,eng,english", @"sub-auto":@"no", @"audio-display":@"no", @"pause":paused ? @"yes" : @"no", @"volume":[NSString stringWithFormat:@"%f",volume], @"start":[NSString stringWithFormat:@"%f",start]};
+        NSDictionary *options = @{@"vo":@"libmpv", @"hwdec":@"no", @"config":@"no", @"terminal":@"no", @"input-default-bindings":@"no", @"input-vo-keyboard":@"no", @"osc":@"no", @"osd-level":@"0", @"keep-open":@"yes", @"idle":@"yes", @"cache":@"yes", @"cache-on-disk":@"no", @"demuxer-max-bytes":@"1GiB", @"demuxer-max-back-bytes":@"256MiB", @"demuxer-readahead-secs":@"600", @"cache-secs":@"600", @"cache-pause-initial":@"no", @"cache-pause-wait":@"0.2", @"network-timeout":@"15", @"stream-lavf-o":@"reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=2,multiple_requests=1", @"slang":@"en,eng,english", @"sub-auto":@"no", @"audio-display":@"no", @"pause":paused ? @"yes" : @"no", @"volume":[NSString stringWithFormat:@"%f",volume], @"start":[NSString stringWithFormat:@"%f",start]};
         for (NSString *key in options) {
             int result = mpv_set_option_string(self->_mpv, key.UTF8String, [options[key] UTF8String]);
             if (result < 0) { [self fail:[NSString stringWithFormat:@"Playback option %@: %s", key, mpv_error_string(result)]]; return; }
         }
         int result = mpv_initialize(self->_mpv);
         if (result < 0) { [self fail:@(mpv_error_string(result))]; return; }
+        [self startObserving];
+        const char *loadArgs[] = {"loadfile", url.UTF8String, "replace", NULL};
+        int loadResult = mpv_command_async(self->_mpv, 0, loadArgs);
+        if (loadResult < 0) { [self fail:@(mpv_error_string(loadResult))]; return; }
         dispatch_async(dispatch_get_main_queue(), ^{
             if (self->_closed) return;
             if (!self->_glContext) { if (self->_snapshot) self->_snapshot(@{@"error":@"Could not create the video surface."}); return; }
@@ -131,9 +137,8 @@ static void eventWakeup(void *context) {
             pthread_mutex_unlock(&self->_renderLock);
             CGLUnlockContext(self->_glContext);
             if (result < 0) { if (self->_snapshot) self->_snapshot(@{@"error":@(mpv_error_string(result))}); return; }
+            atomic_store(&self->_frameQueued, true);
             [self redraw];
-            [self command:@[@"loadfile",url,@"replace"]];
-            dispatch_async(self->_engine, ^{ [self startObserving]; });
         });
     });
     return self;
@@ -161,6 +166,8 @@ static id nodeValue(mpv_node *node) {
     }
 }
 - (void)startObserving {
+    mpv_observe_property(_mpv, 1, "paused-for-cache", MPV_FORMAT_FLAG);
+    mpv_observe_property(_mpv, 2, "seeking", MPV_FORMAT_FLAG);
     mpv_set_wakeup_callback(_mpv, eventWakeup, (__bridge void *)self);
     _timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _engine);
     [self updateSnapshotTimer];
@@ -168,6 +175,12 @@ static id nodeValue(mpv_node *node) {
     dispatch_source_set_event_handler(_timer, ^{ [weakSelf publishSnapshot]; });
     dispatch_resume(_timer);
     [self processEvents];
+}
+- (void)updateReadahead {
+    if (!_mpv || !_loaded) return;
+    const char *seconds = atomic_load(&_active) ? "600" : "0";
+    mpv_set_property_string(_mpv, "demuxer-readahead-secs", seconds);
+    mpv_set_property_string(_mpv, "cache-secs", seconds);
 }
 - (void)updateSnapshotTimer {
     if (!_timer) return;
@@ -178,31 +191,53 @@ static id nodeValue(mpv_node *node) {
     if (_closed || atomic_exchange(&_active, active) == active) return;
     if (active) { [self redraw]; if (_displayLink) CVDisplayLinkStart(_displayLink); }
     else if (_displayLink) CVDisplayLinkStop(_displayLink);
-    dispatch_async(_engine, ^{ [self updateSnapshotTimer]; });
+    dispatch_async(_engine, ^{
+        [self updateReadahead];
+        [self updateSnapshotTimer];
+    });
 }
 - (void)processEvents {
     if (!_mpv) return;
     BOOL changed = NO;
     mpv_event *event;
     while ((event = mpv_wait_event(_mpv, 0))->event_id != MPV_EVENT_NONE) {
-        if (event->event_id == MPV_EVENT_FILE_LOADED) { _loaded = YES; changed = YES; }
+        if (event->event_id == MPV_EVENT_FILE_LOADED) { _loaded = YES; [self updateReadahead]; changed = YES; }
         if (event->event_id == MPV_EVENT_END_FILE) {
             mpv_event_end_file *end = event->data;
             if (end->reason == MPV_END_FILE_REASON_ERROR) _error = @(mpv_error_string(end->error));
+            _seeking = NO;
             changed = YES;
         }
         if (event->event_id == MPV_EVENT_COMMAND_REPLY) {
             if (event->error < 0) _error = @(mpv_error_string(event->error));
+            if (event->reply_userdata > 0) {
+                _seekReplied = (NSInteger)event->reply_userdata;
+                if (_seekReplied == _seekSequence) {
+                    int activeSeek = 0;
+                    if (mpv_get_property(_mpv, "seeking", MPV_FORMAT_FLAG, &activeSeek) < 0 || !activeSeek) _seeking = NO;
+                }
+            }
             changed = YES;
         }
-        if (event->event_id == MPV_EVENT_PLAYBACK_RESTART) changed = YES;
+        if (event->event_id == MPV_EVENT_PLAYBACK_RESTART) {
+            if (_seekReplied == _seekSequence) _seeking = NO;
+            changed = YES;
+        }
+        if (event->event_id == MPV_EVENT_PROPERTY_CHANGE && atomic_load(&_active)) {
+            mpv_event_property *prop = event->data;
+            if (prop->name && strcmp(prop->name, "seeking") == 0 && prop->format == MPV_FORMAT_FLAG && prop->data) {
+                BOOL activeSeek = (*(int *)prop->data != 0);
+                if (activeSeek || _seekReplied == _seekSequence) _seeking = activeSeek;
+            }
+            changed = YES;
+        }
     }
     // Only meaningful events publish while hidden; property reads can themselves wake mpv.
     if (changed) [self publishSnapshot];
 }
 - (void)publishSnapshot {
     if (!_mpv) return;
-    NSMutableDictionary *snapshot = [NSMutableDictionary dictionaryWithObject:@(_loaded) forKey:@"loaded"];
+    NSMutableDictionary *snapshot = [NSMutableDictionary dictionaryWithObjectsAndKeys:@(_loaded), @"loaded", @(_seeking), @"seeking", @(_seekReplied), @"seek-seq", nil];
     for (NSString *key in @[@"time-pos",@"duration",@"pause",@"paused-for-cache",@"demuxer-cache-duration",@"demuxer-cache-state",@"eof-reached",@"volume",@"mute",@"track-list",@"hwdec-current",@"video-codec",@"video-params",@"frame-drop-count",@"audio-pts"]) {
         mpv_node node;
         if (mpv_get_property(_mpv,key.UTF8String,MPV_FORMAT_NODE,&node) >= 0) {
@@ -211,6 +246,54 @@ static id nodeValue(mpv_node *node) {
     }
     if (_error) snapshot[@"error"] = _error;
     dispatch_async(dispatch_get_main_queue(), ^{ if (!self->_closed && self->_snapshot) self->_snapshot(snapshot); });
+}
+- (BOOL)isCached:(double)target {
+    if (!_mpv) return NO;
+    double position = 0, cacheEnd = 0;
+    if (mpv_get_property(_mpv, "time-pos", MPV_FORMAT_DOUBLE, &position) >= 0 &&
+        mpv_get_property(_mpv, "demuxer-cache-time", MPV_FORMAT_DOUBLE, &cacheEnd) >= 0 &&
+        target >= position - 0.1 && target <= cacheEnd - 0.5) {
+        return YES;
+    }
+    mpv_node state;
+    if (mpv_get_property(_mpv, "demuxer-cache-state", MPV_FORMAT_NODE, &state) < 0) return NO;
+    BOOL cached = NO;
+    if (state.format == MPV_FORMAT_NODE_MAP) {
+        for (int i = 0; i < state.u.list->num; i++) {
+            if (strcmp(state.u.list->keys[i], "seekable-ranges") == 0 && state.u.list->values[i].format == MPV_FORMAT_NODE_ARRAY) {
+                mpv_node_list *ranges = state.u.list->values[i].u.list;
+                for (int j = 0; j < ranges->num; j++) {
+                    if (ranges->values[j].format != MPV_FORMAT_NODE_MAP) continue;
+                    mpv_node_list *range = ranges->values[j].u.list;
+                    double start = -1, end = -1;
+                    for (int k = 0; k < range->num; k++) {
+                        if (strcmp(range->keys[k], "start") == 0 && range->values[k].format == MPV_FORMAT_DOUBLE) start = range->values[k].u.double_;
+                        if (strcmp(range->keys[k], "end") == 0 && range->values[k].format == MPV_FORMAT_DOUBLE) end = range->values[k].u.double_;
+                    }
+                    if (start >= 0 && end >= start && target >= start && target <= end - 0.5) {
+                        cached = YES;
+                        break;
+                    }
+                }
+                break;
+            }
+        }
+    }
+    mpv_free_node_contents(&state);
+    return cached;
+}
+- (void)seekTo:(double)seconds exact:(BOOL)exact sequence:(NSInteger)sequence {
+    if (_closed) return;
+    dispatch_async(_engine, ^{
+        if (!self->_mpv) return;
+        self->_seekSequence = sequence;
+        self->_seeking = YES;
+        BOOL useExact = exact || [self isCached:seconds];
+        NSString *target = [NSString stringWithFormat:@"%f", seconds];
+        const char *args[] = {"seek", target.UTF8String, useExact ? "absolute+exact" : "absolute+keyframes", NULL};
+        int result = mpv_command_async(self->_mpv, (uint64_t)sequence, args);
+        if (result < 0) { self->_seeking = NO; [self fail:@(mpv_error_string(result))]; }
+    });
 }
 - (void)command:(NSArray<NSString *> *)arguments {
     if (_closed) return;

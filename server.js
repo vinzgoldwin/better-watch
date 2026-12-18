@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { createReadStream, existsSync } from 'node:fs';
-import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, statfs, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import http from 'node:http';
@@ -1010,6 +1010,16 @@ async function handleApi(request, response) {
 
   if (url.pathname === '/api/library/status' && request.method === 'GET') {
     sendJson(response, 200, { scanning: library.scanning, generatedAt: library.generatedAt });
+    return;
+  }
+
+  if (url.pathname === '/api/storage' && request.method === 'GET') {
+    try {
+      const { bavail, blocks, bsize } = await statfs(LIBRARY_ROOT);
+      sendJson(response, 200, { free: bavail * bsize, total: blocks * bsize });
+    } catch (error) {
+      sendJson(response, 503, { error: error.message });
+    }
     return;
   }
 

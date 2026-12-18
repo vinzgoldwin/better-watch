@@ -22,15 +22,20 @@ import AppKit
     func testCardsOpenMoveFocusAndRestoreAfterQuickLook() throws {
         let movies = (0..<40).map { Movie(id: "film-\($0)", title: "Fixture \($0)", folder: "Fixture", topFolder: "Fixture", relativePath: "Fixture/\($0).mkv", size: 100, duration: 600) }
         var opened: [String] = [], toggled: [String] = []
-        let grid = FilmGrid(movies: movies, collection: "", marks: [:], positions: [:], continuing: false, open: { opened.append($0.id) }, play: { _ in }, toggle: { movie, _ in toggled.append(movie.id) }, delete: { _ in })
+        let grid = FilmGrid(movies: movies, marks: [:], positions: [:], continuing: false, open: { opened.append($0.id) }, play: { _ in }, toggle: { movie, _ in toggled.append(movie.id) }, delete: { _ in })
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = NSHostingView(rootView: grid)
         window.contentView?.layoutSubtreeIfNeeded()
         pump()
         let collection = try XCTUnwrap(find(window.contentView!))
-        let columns = Int((1100.0 - 48) / 255)
+        let columns = Int((1100.0 - 48 + 18) / (190 + 18))
 
+        collection.mouseDown(with: click(collection, item: 5))
+        collection.mouseUp(with: click(collection, item: 6, type: .leftMouseUp))
+        XCTAssertEqual(opened, [], "Releasing over another card cancels the click")
         collection.mouseDown(with: click(collection, item: 2))
+        XCTAssertEqual(opened, [], "A card opens on release, not on press")
+        collection.mouseUp(with: click(collection, item: 2, type: .leftMouseUp))
         XCTAssertEqual(opened, ["film-2"], "Clicking a card opens Quick Look for that film")
         XCTAssertEqual(selected(collection), [2])
         XCTAssertTrue(window.firstResponder === collection)
@@ -41,10 +46,13 @@ import AppKit
         XCTAssertEqual(selected(collection), [3 + columns], "Down arrow moves focus one row")
         collection.keyDown(with: key(" ", 49))
         XCTAssertEqual(opened.last, "film-\(3 + columns)", "Space opens the focused card")
+        collection.keyDown(with: key(String(UnicodeScalar(NSRightArrowFunctionKey)!), 124))
+        collection.keyDown(with: key("\r", 36))
+        XCTAssertEqual(opened.last, "film-\(4 + columns)", "Return opens the focused card")
 
         let menu = try XCTUnwrap(collection.menu(for: click(collection, item: 0, type: .rightMouseDown)))
-        XCTAssertEqual(menu.items.filter { !$0.isSeparatorItem }.map(\.title), ["Quick Look", "Play Film", "Favorite", "Watch Later", "Mark Watched", "Delete from Disk…"])
-        menu.performActionForItem(at: menu.indexOfItem(withTitle: "Favorite"))
+        XCTAssertEqual(menu.items.filter { !$0.isSeparatorItem }.map(\.title), ["Quick Look", "Play", "Add to Favorites", "Add to Watch Later", "Mark as Watched", "Delete from Drive…"])
+        menu.performActionForItem(at: menu.indexOfItem(withTitle: "Add to Favorites"))
         XCTAssertEqual(toggled, ["film-0"], "Context menu actions apply to the card under the pointer")
 
         window.makeFirstResponder(nil)

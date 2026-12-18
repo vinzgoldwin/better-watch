@@ -10,9 +10,11 @@ struct SharedSnapshot: Decodable {
 @MainActor final class SharedLibrary {
     static let shared = SharedLibrary()
     private(set) var positions: [String: ResumePosition] = [:]
+    private(set) var isLive = false
     var onMarks: (([String: Mark]) -> Void)?
     var onPositions: (([String: ResumePosition]) -> Void)?
     var onError: ((String) -> Void)?
+    var onConnected: (() -> Void)?
     private var marks: [String: Mark] = [:]
     private var stream: Task<Void, Never>?
     private var writes: Task<Void, Never>?
@@ -54,14 +56,14 @@ struct SharedSnapshot: Decodable {
         writes = Task {
             await previous?.value
             do { _ = try await API.data(endpoint, body: body) }
-            catch { onError?("Could not sync with your other devices: \(error.localizedDescription)") }
+            catch { onError?("Couldn’t sync with your other devices. \(error.localizedDescription)") }
         }
     }
     func flush() async { await writes?.value }
-    func disconnect() { stream?.cancel(); stream = nil }
+    func disconnect() { isLive = false; stream?.cancel(); stream = nil }
     private func apply(_ snapshot: SharedSnapshot) {
         marks = snapshot.marks; positions = snapshot.positions
-        onMarks?(marks); onPositions?(positions)
+        onMarks?(marks); onPositions?(positions); onConnected?()
     }
     private func updatePosition(_ id: String, _ position: ResumePosition) {
         guard positions[id] != position else { return }
@@ -72,13 +74,14 @@ struct SharedSnapshot: Decodable {
             while !Task.isCancelled {
                 do {
                     let (bytes, response) = try await API.session.bytes(from: API.url("/api/profile/events"))
-                    guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw ServiceError(message: "Could not connect to shared lists.") }
+                    guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw ServiceError(message: "Couldn’t connect to shared lists.") }
                     for try await line in bytes.lines {
                         try Task.checkCancellation()
                         guard line.hasPrefix("data: "), let data = String(line.dropFirst(6)).data(using: .utf8) else { continue }
                         let event = try JSONSerialization.jsonObject(with: data) as? [String: Any]
                         if event?["type"] as? String == "snapshot" {
                             let snapshot = try JSONDecoder().decode(SharedSnapshot.self, from: data)
+                            isLive = true
                             apply(snapshot)
                         } else if let type = event?["type"] as? String, let id = event?["id"] as? String, let value = event?["value"], type == "marks" || type == "positions" {
                             let payload = try JSONSerialization.data(withJSONObject: value)
@@ -86,7 +89,9 @@ struct SharedSnapshot: Decodable {
                             if type == "positions" { updatePosition(id, try JSONDecoder().decode(ResumePosition.self, from: payload)) }
                         }
                     }
+                    isLive = false
                 } catch {
+                    isLive = false
                     if Task.isCancelled { return }
                     onError?("Shared library connection interrupted. Reconnecting.")
                 }

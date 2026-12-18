@@ -120,8 +120,10 @@ struct SubtitleCue {
     func toggle() { if paused { resume() } else { pause() } }
     func seek(_ seconds: Double) {
         completed = false
-        let target = max(0, min(duration, seconds)); position = target; seekTarget = target
-        player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+        let target = max(0, min(duration, seconds))
+        let tolerance = target == 0 || abs(target - position) <= 10 ? CMTime.zero : CMTime.positiveInfinity
+        position = target; seekTarget = target
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] finished in
             Task { @MainActor in
                 guard let self, !self.closed, self.seekTarget == target else { return }
                 self.seekTarget = nil

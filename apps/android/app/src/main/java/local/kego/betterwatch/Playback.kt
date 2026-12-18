@@ -5,6 +5,7 @@ import androidx.compose.runtime.*
 import androidx.media3.common.*
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import kotlinx.coroutines.*
 import org.json.JSONObject
 
@@ -65,7 +66,7 @@ class PlaybackSession(context: Context, val movie: Movie, private val library: L
         // ExoPlayer must return to its application thread after network work.
         job = scope.launch(Dispatchers.Main.immediate) {
             try {
-                library.refreshProfile()
+                library.prepareForPlayback()
                 val result = MediaDescription.parse(library.request("/api/playback/${movie.id}"))
                 ensureActive(); media = result
                 subtitle = result.subtitles.firstOrNull { it.language in listOf("en", "eng") }?.id ?: "off"
@@ -94,7 +95,10 @@ class PlaybackSession(context: Context, val movie: Movie, private val library: L
     fun pause() { player.pause(); save() }
     fun seek(value: Double) {
         completed = false; position = value.coerceIn(0.0, media?.duration ?: 0.0)
-        player.seekTo((position * 1000).toLong())
+        val target = (position * 1000).toLong()
+        val buffered = target in (player.currentPosition - 60_000)..player.bufferedPosition
+        player.setSeekParameters(if (buffered || target == 0L || kotlin.math.abs(target - player.currentPosition) <= 10_000) SeekParameters.EXACT else SeekParameters.CLOSEST_SYNC)
+        player.seekTo(target)
         // A paused seek can buffer without another play/pause event. Persist the
         // requested position now so another device can resume it immediately.
         media?.let { library.save(movie.id, position, it.duration); lastSave = System.currentTimeMillis() }

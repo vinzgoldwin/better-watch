@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -21,6 +22,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -49,8 +51,8 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import kotlinx.coroutines.*
 
-private val TvBackground = Color(0xFF18191B)
-private val TvSurface = Color(0xFF222325)
+private val TvBackground = Ink
+private val TvSurface = Raised
 private val TvSecondary = Color(0xFFB6B6BC)
 
 class TvActivity : ComponentActivity() {
@@ -59,7 +61,7 @@ class TvActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         WindowCompat.getInsetsController(window, window.decorView).hide(WindowInsetsCompat.Type.systemBars())
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme(primary = Coral, onPrimary = Color.Black, background = TvBackground, surface = TvSurface)) {
+            MaterialTheme(colorScheme = darkColorScheme(primary = Accent, onPrimary = Color.Black, background = TvBackground, surface = TvSurface)) {
                 CompositionLocalProvider(LocalContentColor provides Color.White) { TvApp(model) }
             }
         }
@@ -75,13 +77,13 @@ internal fun TvAction(label: String, onClick: () -> Unit, modifier: Modifier = M
     var focused by remember { mutableStateOf(false) }
     Row(modifier.onFocusChanged { focused = it.isFocused }
         .background(if (focused) Color(0xFF3D3232) else Color.Transparent)
-        .border(2.dp, if (focused) Coral else Color.Transparent)
+        .border(2.dp, if (focused) Accent else Color.Transparent)
         .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
         .semantics { this.selected = selected }
         .padding(horizontal = 12.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        icon?.let { Icon(it, null, Modifier.size(22.dp), tint = if (focused || selected) Coral else Color.White) }
-        Text((if (selected) "✓ " else "") + label, if (trailing != null) Modifier.weight(1f) else Modifier, color = if (!enabled) TvSecondary else if (focused || selected) Coral else Color.White,
+        icon?.let { Icon(it, null, Modifier.size(22.dp), tint = if (focused || selected) Accent else Color.White) }
+        Text((if (selected) "✓ " else "") + label, if (trailing != null) Modifier.weight(1f) else Modifier, color = if (!enabled) TvSecondary else if (focused || selected) Accent else Color.White,
             fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         trailing?.let { Text(it, color = TvSecondary, fontSize = 14.sp) }
     }
@@ -120,11 +122,24 @@ internal fun TvApp(model: LibraryModel) {
 }
 
 @Composable
+private fun TvStorageMeter(storage: DriveStorage, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    Column(modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
+        Text(storage.label(context), color = TvSecondary, fontSize = 12.sp)
+        Box(Modifier.padding(top = 7.dp).fillMaxWidth().height(4.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.1f))) {
+            Box(Modifier.fillMaxWidth(storage.used).fillMaxHeight().clip(CircleShape).background(Color.White.copy(alpha = 0.45f)))
+        }
+    }
+}
+
+@Composable
 private fun TvLibrary(model: LibraryModel, films: List<Movie>, ready: Boolean, categories: List<CategoryOption>, folderScope: List<Movie>, grid: LazyGridState, sidebar: FocusRequester,
     focusedId: String?, rememberFocus: (String) -> Unit, settings: () -> Unit) {
     val focusFilm = remember { FocusRequester() }
     val searchFocus = remember { FocusRequester() }
     val pickFocus = remember { FocusRequester() }
+    val artistFocus = remember { FocusRequester() }
+    val artistGrid = rememberLazyGridState()
     val canPick = ready && films.any { model.marks[it.id]?.watched != true }
     var sideFocused by remember { mutableStateOf(false) }
     var panel by remember { mutableStateOf<String?>(null) }
@@ -146,7 +161,14 @@ private fun TvLibrary(model: LibraryModel, films: List<Movie>, ready: Boolean, c
     // Filter updates return to a real item even if a removed favorite disappeared.
     LaunchedEffect(films, focusGeneration) {
         if (model.picking && canPick && !model.artistsVisible) { pickFocus.requestFocus(); return@LaunchedEffect }
-        if (model.artistsVisible || films.isEmpty()) { searchFocus.requestFocus(); return@LaunchedEffect }
+        if (model.artistsVisible) {
+            val index = model.artists.visible(model.artistSearch).indexOf(model.lastArtist)
+            if (index < 0) { searchFocus.requestFocus(); return@LaunchedEffect }
+            withFrameNanos { }
+            if (artistGrid.layoutInfo.visibleItemsInfo.none { it.index == index }) { artistGrid.scrollToItem(index); withFrameNanos { } }
+            artistFocus.requestFocus(); return@LaunchedEffect
+        }
+        if (films.isEmpty()) { searchFocus.requestFocus(); return@LaunchedEffect }
         val index = films.indexOfFirst { it.id == focusedId }.coerceAtLeast(0)
         withFrameNanos { }
         if (grid.layoutInfo.visibleItemsInfo.none { it.key == films[index].id }) {
@@ -155,7 +177,8 @@ private fun TvLibrary(model: LibraryModel, films: List<Movie>, ready: Boolean, c
         }
         focusFilm.requestFocus()
     }
-    BackHandler(!sideFocused) { focusSidebar() }
+    fun backToArtists() { model.backToArtists(); focusGeneration++ }
+    BackHandler(!sideFocused) { if (!model.artistsVisible && model.artist.isNotEmpty()) backToArtists() else focusSidebar() }
     Row(Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 20.dp)) {
         Column(Modifier.width(164.dp).fillMaxHeight().background(TvSurface)
             .onFocusChanged { sideFocused = it.hasFocus }.padding(8.dp)) {
@@ -176,6 +199,7 @@ private fun TvLibrary(model: LibraryModel, films: List<Movie>, ready: Boolean, c
                 TvAction(folder.ifBlank { "Library root" }, { model.chooseFolder(folder); focusGeneration++ }, Modifier.fillMaxWidth(), selected = model.folder == folder && folder.isNotEmpty())
             }
             }
+            model.storage?.let { TvStorageMeter(it, Modifier.padding(horizontal = 12.dp).padding(top = 12.dp)) }
             TvAction("Server", settings, Modifier.padding(top = 8.dp).fillMaxWidth().testTag("tv-server"))
         }
         Column(Modifier.weight(1f).fillMaxHeight().padding(start = 26.dp)) {
@@ -186,6 +210,7 @@ private fun TvLibrary(model: LibraryModel, films: List<Movie>, ready: Boolean, c
                 if (!model.artistsVisible) TvAction("Pick for me", { model.pick(films) }, Modifier.padding(start = 16.dp).focusRequester(pickFocus).testTag("tv-pick"), icon = Icons.Outlined.Shuffle, enabled = canPick)
             }
             Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (!model.artistsVisible && model.artist.isNotEmpty()) TvAction("Artists", ::backToArtists, Modifier.testTag("tv-back-to-artists"), icon = Icons.Outlined.ArrowBack)
                 TvAction((if (model.artistsVisible) model.artistSearch else model.search).ifBlank { if (model.artistsVisible) "Search artists" else "Search films" }, { panel = "search" },
                     Modifier.weight(1f).focusRequester(searchFocus).testTag("tv-search"), icon = Icons.Outlined.Search)
                 if (!model.artistsVisible) {
@@ -196,25 +221,26 @@ private fun TvLibrary(model: LibraryModel, films: List<Movie>, ready: Boolean, c
                 }
             }
             if (model.artistsVisible) {
-                LazyVerticalGrid(GridCells.Fixed(6), modifier = Modifier.weight(1f).testTag("tv-artists"),
+                LazyVerticalGrid(GridCells.Fixed(6), state = artistGrid, modifier = Modifier.weight(1f).testTag("tv-artists"),
                     contentPadding = PaddingValues(5.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
                     itemsIndexed(model.artists.visible(model.artistSearch), key = { _, name -> name }) { index, name ->
                         var focused by remember { mutableStateOf(false) }
                         val films = model.artists.counts[name] ?: 0
                         Column(Modifier
+                            .then(if (name == model.lastArtist) Modifier.focusRequester(artistFocus) else Modifier)
                             .onPreviewKeyEvent { if (index % 6 == 0 && it.key == Key.DirectionLeft && it.type == KeyEventType.KeyDown) { focusSidebar(); true } else false }
                             .onFocusChanged { focused = it.isFocused }
-                            .border(2.dp, if (focused) Coral else Color.Transparent)
+                            .border(2.dp, if (focused) Accent else Color.Transparent)
                             .clickable(role = Role.Button) { model.chooseArtist(name); focusGeneration++ }
                             .padding(4.dp).testTag("tv-artist-$index")) {
                             ArtistPortrait(model, name, Modifier.fillMaxWidth().aspectRatio(1f))
-                            Text(name, Modifier.padding(top = 8.dp), color = if (focused) Coral else Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(name, Modifier.padding(top = 8.dp), color = if (focused) Accent else Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(if (films == 1) "1 film" else "$films films", Modifier.padding(top = 2.dp), color = TvSecondary, fontSize = 12.sp)
                         }
                     }
                 }
             } else if (films.isEmpty()) {
-                Text(if (model.loading) "Connecting to your library…" else if (model.list == SavedList.CONTINUING) "No films to continue" else "No films found", Modifier.weight(1f).padding(top = 24.dp), color = TvSecondary, fontSize = 18.sp)
+                Text(if (model.loading) "Connecting…" else model.emptyTitle, Modifier.weight(1f).padding(top = 24.dp), color = TvSecondary, fontSize = 18.sp)
             } else {
                 LazyVerticalGrid(GridCells.Fixed(4), state = grid, modifier = Modifier.weight(1f).testTag("tv-grid"),
                     contentPadding = PaddingValues(5.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(22.dp)) {
@@ -225,7 +251,7 @@ private fun TvLibrary(model: LibraryModel, films: List<Movie>, ready: Boolean, c
                                 if (index % 4 == 0 && it.key == Key.DirectionLeft && it.type == KeyEventType.KeyDown) { focusSidebar(); true } else false
                             }
                             .onFocusChanged { focused = it.isFocused; if (it.isFocused) rememberFocus(movie.id) }
-                            .border(2.dp, if (focused) Coral else Color.Transparent)
+                            .border(2.dp, if (focused) Accent else Color.Transparent)
                             .clickable(role = Role.Button) { rememberFocus(movie.id); model.open(movie) }
                             .padding(4.dp).testTag("tv-movie-${movie.id}")) {
                             val progress = if (model.list == SavedList.CONTINUING) model.positions[movie.id] else null
@@ -233,9 +259,9 @@ private fun TvLibrary(model: LibraryModel, films: List<Movie>, ready: Boolean, c
                                 TvCover(model, movie, Modifier.fillMaxWidth().aspectRatio(16f / 9))
                                 if (progress != null) FilmProgress(progress, Modifier.align(Alignment.BottomCenter))
                             }
-                            Text(movie.displayTitle, Modifier.padding(top = 8.dp), color = if (focused) Coral else Color.White,
+                            Text(movie.displayTitle, Modifier.padding(top = 8.dp), color = if (focused) Accent else Color.White,
                                 fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text(progress?.remaining ?: movie.byline(model.folder, model.folderTitles).ifEmpty { movie.facts }, Modifier.padding(top = 3.dp), color = TvSecondary, fontSize = 12.sp, maxLines = 1)
+                            Text(progress?.remaining ?: movie.byline().ifEmpty { movie.facts }, Modifier.padding(top = 3.dp), color = TvSecondary, fontSize = 12.sp, maxLines = 1)
                         }
                     }
                 }
@@ -246,7 +272,7 @@ private fun TvLibrary(model: LibraryModel, films: List<Movie>, ready: Boolean, c
                         Text(movie.facts, fontSize = 14.sp, color = TvSecondary)
                     }
                     Text(movie.description.ifBlank { (movie.artists + movie.categories).joinToString(", ") }, Modifier.padding(top = 6.dp), fontSize = 14.sp, color = TvSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("OK  Details     Back  Collections", Modifier.padding(top = 10.dp), fontSize = 12.sp, color = TvSecondary)
+                    Text("OK  Details     Back  ${if (model.artist.isEmpty()) "Collections" else "Artists"}", Modifier.padding(top = 10.dp), fontSize = 12.sp, color = TvSecondary)
                 }
             }
         }
@@ -339,7 +365,7 @@ internal fun TvScrollableText(text: String, modifier: Modifier = Modifier) {
     val scroll = rememberScrollState(); val scope = rememberCoroutineScope()
     var focused by remember { mutableStateOf(false) }
     Box(modifier.onFocusChanged { focused = it.isFocused }
-        .border(2.dp, if (focused) Coral else Color.Transparent)
+        .border(2.dp, if (focused) Accent else Color.Transparent)
         .onKeyEvent { event ->
             if (event.type == KeyEventType.KeyDown && event.key in listOf(Key.DirectionDown, Key.DirectionUp)) {
                 val down = event.key == Key.DirectionDown
@@ -462,7 +488,7 @@ private fun TvPlayer(model: LibraryModel, movie: Movie, close: () -> Unit) {
         if (show) {
             Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black.copy(alpha = 0.9f)).padding(horizontal = 36.dp, vertical = 20.dp)) {
                 Text(movie.displayTitle, fontSize = 22.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                session.error?.let { Text(it, Modifier.testTag("tv-player-error").padding(vertical = 8.dp), color = Coral, fontSize = 16.sp) }
+                session.error?.let { Text(it, Modifier.testTag("tv-player-error").padding(vertical = 8.dp), color = Accent, fontSize = 16.sp) }
                 TvTimeline(session.position, session.media?.duration ?: movie.duration) { delta -> session.seek(session.position + delta); interaction++ }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TvAction(if (session.paused) "Play" else "Pause", { session.toggle(); interaction++ }, Modifier.focusRequester(play).testTag("tv-player-toggle"), icon = if (session.paused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause)
@@ -493,14 +519,14 @@ private fun TvPlayer(model: LibraryModel, movie: Movie, close: () -> Unit) {
 internal fun TvTimeline(position: Double, duration: Double, seek: (Double) -> Unit) {
     var focused by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp).onFocusChanged { focused = it.isFocused }
-        .border(2.dp, if (focused) Coral else Color.Transparent)
+        .border(2.dp, if (focused) Accent else Color.Transparent)
         .onKeyEvent { event ->
             if (event.type == KeyEventType.KeyDown && event.key in listOf(Key.DirectionLeft, Key.DirectionRight)) {
                 seek(if (event.key == Key.DirectionLeft) -5.0 else 5.0); true
             } else false
         }.focusable().semantics { contentDescription = "Playback position"; progressBarRangeInfo = ProgressBarRangeInfo(position.toFloat().coerceIn(0f, duration.toFloat().coerceAtLeast(1f)), 0f..duration.toFloat().coerceAtLeast(1f)) }
         .testTag("tv-timeline").padding(8.dp)) {
-        LinearProgressIndicator(progress = { (position / duration.coerceAtLeast(1.0)).toFloat().coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().height(4.dp), color = Coral, trackColor = Color(0xFF65616E))
+        LinearProgressIndicator(progress = { (position / duration.coerceAtLeast(1.0)).toFloat().coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().height(4.dp), color = Accent, trackColor = Color(0xFF65616E))
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(timestamp(position), fontSize = 14.sp, modifier = Modifier.testTag("tv-playback-time"))
             Text(timestamp(duration), color = TvSecondary, fontSize = 14.sp)

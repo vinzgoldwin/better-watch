@@ -18,7 +18,7 @@ class LiveLibraryTest {
     @get:Rule val compose = createEmptyComposeRule()
     @Test fun playbackOverTailscale() {
         Assume.assumeTrue("Requires an explicitly connected personal device", InstrumentationRegistry.getArguments().getString("live") == "true")
-        val base = "https://m1-asahi.taila125ad.ts.net:8449"
+        val base = "http://100.84.91.81:3300"
         val context = ApplicationProvider.getApplicationContext<Context>()
         context.getSharedPreferences("library", 0).edit().putString("server", base).commit()
         val client = OkHttpClient()

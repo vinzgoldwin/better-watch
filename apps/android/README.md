@@ -25,7 +25,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 For manual installation, copy the APK to the phone, open it, and allow installation from that file source when Android asks. Keep the same signing key when producing updates so installed data is retained. The original signing key has been copied to `~/.android/debug.keystore` on Asahi, so local builds update the existing installation without erasing data. Keep this file private and backed up; it is not in Git.
 
-Install/open Tailscale on the phone and connect to the same tailnet as the server. The app defaults to `https://m1-asahi.taila125ad.ts.net:8449`; the sidebar’s Server screen can change this. The Mac can be off while watching. Shared server changes apply immediately; native UI changes require installing a rebuilt APK.
+Install/open Tailscale on the phone and connect to the same tailnet as the server. The app defaults to `http://100.84.91.81:3300`, the same direct Tailscale address as the Mac; the sidebar’s Server screen can change this. The Mac can be off while watching. Shared server changes apply immediately; native UI changes require installing a rebuilt APK.
 
 ## End-to-end tests
 

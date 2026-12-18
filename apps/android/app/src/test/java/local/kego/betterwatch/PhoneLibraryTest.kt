@@ -33,7 +33,7 @@ class PhoneLibraryTest {
             compose.onNode(hasText("Direct film") and hasAnyAncestor(isDialog())).assertExists()
             compose.onNodeWithContentDescription("Close").performClick()
             compose.onNodeWithTag("film-search").performTextReplacement("No matching film")
-            compose.waitUntil(5000) { compose.onAllNodesWithText("No films found").fetchSemanticsNodes().isNotEmpty() }
+            compose.waitUntil(5000) { compose.onAllNodesWithText("No matching films").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("pick-film").assertIsNotEnabled()
         }
     }
@@ -46,7 +46,7 @@ class PhoneLibraryTest {
             compose.onNodeWithTag("movie-direct").performClick()
             compose.onNodeWithTag("play-film").performClick()
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("player-surface").fetchSemanticsNodes().isNotEmpty() }
-            compose.waitUntil(10_000) { compose.onAllNodesWithText(" / 1:30", substring = true).fetchSemanticsNodes().isNotEmpty() }
+            compose.waitUntil(10_000) { compose.onAllNodesWithText("\u22121:", substring = true).fetchSemanticsNodes().isNotEmpty() }
             compose.waitUntil(10_000) { compose.onAllNodesWithContentDescription("Pause").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("player-surface").performKeyInput { pressKey(Key.MediaPause) }
             compose.onNodeWithContentDescription("Play").assertExists()

@@ -42,6 +42,9 @@ struct MobileRoot: View {
                         }.foregroundStyle(store.query.folder == folder && !store.artistsVisible ? coral : .primary)
                     }
                 }
+                if let storage = store.storage {
+                    Section { StorageMeter(storage: storage).listRowBackground(Color.clear) }
+                }
                 Section {
                     Button { Task { await store.connect() } } label: { Label("Reconnect", systemImage: "arrow.clockwise") }
                     Button { settings = true } label: { Label("Server", systemImage: "network") }
@@ -52,26 +55,35 @@ struct MobileRoot: View {
             Group {
                 if store.loading && store.movies.isEmpty { Text("Connecting to your library…").foregroundStyle(.secondary) }
                 else if store.artistsVisible {
-                    ScrollView {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 132, maximum: 180), spacing: 18)], alignment: .leading, spacing: 20) {
-                            ForEach(store.artistIndex.visible(artistSearch), id: \.self) { artist in
-                                Button { store.chooseArtist(artist) } label: {
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        MobileArtistPortrait(name: artist, path: store.artistPhotos[artist]).aspectRatio(1, contentMode: .fit).clipShape(RoundedRectangle(cornerRadius: 8))
-                                        VStack(alignment: .leading, spacing: 1) {
-                                            Text(artist).font(.callout.weight(.medium)).foregroundStyle(.primary).lineLimit(1)
-                                            let films = store.artistIndex.counts[artist, default: 0]
-                                            Text(films == 1 ? "1 film" : "\(films) films").font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                                        }
-                                    }.contentShape(Rectangle())
-                                }.buttonStyle(.plain).accessibilityIdentifier("artist-\(artist)")
-                            }
-                        }.padding(20)
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 132, maximum: 180), spacing: 18)], alignment: .leading, spacing: 20) {
+                                ForEach(store.artistIndex.visible(artistSearch), id: \.self) { artist in
+                                    Button { store.chooseArtist(artist) } label: {
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            MobileArtistPortrait(name: artist, path: store.artistPhotos[artist]).aspectRatio(1, contentMode: .fit).clipShape(RoundedRectangle(cornerRadius: 8))
+                                            VStack(alignment: .leading, spacing: 1) {
+                                                Text(artist).font(.callout.weight(.medium)).foregroundStyle(.primary).lineLimit(1)
+                                                let films = store.artistIndex.counts[artist, default: 0]
+                                                Text(films == 1 ? "1 film" : "\(films) films").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                                            }
+                                        }.contentShape(Rectangle())
+                                    }.buttonStyle(.plain).accessibilityIdentifier("artist-\(artist)")
+                                }
+                            }.padding(20)
+                        }.onAppear { proxy.scrollTo(store.lastArtist, anchor: .center) }
                     }.searchable(text: $artistSearch, prompt: "Search artists")
                 } else { library }
             }
             .navigationTitle(store.heading).navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { Text(store.artistsVisible ? "\(store.artistIndex.visible(artistSearch).count) artists" : "\(store.filtered.count) films").font(.caption).foregroundStyle(.secondary) } }
+            .toolbar {
+                if !store.artistsVisible && !store.query.artist.isEmpty {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button { store.backToArtists() } label: { Label("Artists", systemImage: "chevron.left").labelStyle(.titleAndIcon) }
+                            .keyboardShortcut("[", modifiers: .command).accessibilityIdentifier("back-to-artists")
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) { Text(store.artistsVisible ? "\(store.artistIndex.visible(artistSearch).count) artists" : "\(store.filtered.count) films").font(.caption).foregroundStyle(.secondary) } }
         }
         .sheet(item: $store.selected, onDismiss: { store.previewDismissed() }) { MobileQuickLook(movie: $0).environmentObject(store).id($0.id) }
         .fullScreenCover(item: $store.playing) { MobilePlayer(playback: $0, close: store.closePlayback) }
@@ -130,7 +142,7 @@ struct MobileRoot: View {
                                     HStack(spacing: 5) {
                                         if store.marks[movie.id]?.favorite == true { Image(systemName: "heart.fill").foregroundStyle(coral) }
                                         if store.marks[movie.id]?.watched == true { Image(systemName: "checkmark.circle.fill").foregroundStyle(coral) }
-                                        Text(store.query.list == .continuing ? (store.positions[movie.id]?.remaining ?? "") : movie.byline(in: store.query.folder, titles: store.folderTitles)).lineLimit(1)
+                                        Text(store.query.list == .continuing ? (store.positions[movie.id]?.remaining ?? "") : movie.byline()).lineLimit(1)
                                     }.font(.caption).foregroundStyle(.secondary)
                                 }.contentShape(Rectangle()).foregroundStyle(.primary)
                             }.buttonStyle(.plain).accessibilityIdentifier("movie-\(movie.id)")

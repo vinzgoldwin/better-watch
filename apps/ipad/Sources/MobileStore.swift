@@ -22,6 +22,8 @@ import SwiftUI
     @Published private(set) var folderScope: [Movie] = []
     @Published private(set) var folderTitles: [String: String] = [:]
     @Published private(set) var artistPhotos: [String: String] = [:]
+    @Published private(set) var storage: DriveStorage?
+    @Published private(set) var lastArtist = ""
     private var artistScope: String?
     var heading: String { artistsVisible ? (query.folder.isEmpty ? "Artists" : "Artists in \(query.folder)") : !query.artist.isEmpty ? (query.folder.isEmpty ? query.artist : "\(query.artist) in \(query.folder)") : !query.folder.isEmpty ? query.folder : query.list.rawValue }
     init() {
@@ -38,9 +40,11 @@ import SwiftUI
         guard !loading else { return }
         loading = true; error = nil
         do {
+            async let storage = try? JSONDecoder().decode(DriveStorage.self, from: API.data("/api/storage"))
             let data = try await API.data("/api/library")
             let library = try await Task.detached { try JSONDecoder().decode(Library.self, from: data) }.value
             movies = library.movies; directories = library.directories; folderTitles = library.folderTitles ?? [:]; artistPhotos = library.artistPhotos ?? [:]; artistScope = nil
+            self.storage = await storage
             try await SharedLibrary.shared.connect(localMarks: [:]); filter()
         } catch { self.error = error.localizedDescription }
         loading = false
@@ -75,12 +79,12 @@ import SwiftUI
         SharedLibrary.shared.disconnect()
         filterTask?.cancel()
         UserDefaults.standard.set(address, forKey: "serverURL")
-        movies = []; filtered = []; marks = [:]; directories = []; artistIndex = ArtistIndex(); artistScope = nil; categoryOptions = []
+        movies = []; filtered = []; marks = [:]; directories = []; storage = nil; artistIndex = ArtistIndex(); artistScope = nil; categoryOptions = []
         await connect()
     }
     func chooseCategory(_ category: String) { selected = nil; picking = false; query.categories = [category.lowercased()]; query.search = ""; query.subfolder = ""; query.artist = "" }
     func chooseArtist(_ artist: String) {
-        artistsVisible = false; picking = false
+        artistsVisible = false; picking = false; lastArtist = artist
         if query.folder.isEmpty { query = FilmQuery(artist: artist) }
         else { query.artist = artist; query.subfolder = ""; query.search = ""; query.categories = [] }
     }
@@ -92,6 +96,7 @@ import SwiftUI
     }
     func folderHome(of movie: Movie) -> String { FolderBrowser.home(of: movie.folder, root: movie.topFolder, in: movies) }
     func chooseCast(_ artist: String) { selected = nil; chooseArtist(artist) }
+    func backToArtists() { picking = false; query.artist = ""; artistsVisible = true }
     func choose(folder: String) { artistsVisible = false; query.folder = folder; query.subfolder = ""; query.artist = ""; query.categories = [] }
     var canPick: Bool { !filtering && filtered.contains { marks[$0.id]?.watched != true } }
     func open(_ movie: Movie) { picking = false; selected = movie }
