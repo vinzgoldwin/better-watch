@@ -6,6 +6,7 @@ import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import http from 'node:http';
 import { homedir } from 'node:os';
+import { gzipSync } from 'node:zlib';
 import { DrivePower } from './src/lib/drive-power.js';
 import { SharedProfile } from './src/lib/shared-profile.js';
 import { BrowserPlayback, vodPlaylist } from './src/lib/browser-playback.js';
@@ -14,6 +15,7 @@ import { embeddedDescription } from './src/lib/descriptions.js';
 import { readFinderMetadata } from './src/lib/finder-metadata.js';
 import { readReleaseDate } from './src/lib/release-date.js';
 import { MediaQueue } from './src/lib/media-queue.js';
+import { mp4Faststart } from './src/lib/mp4-faststart.js';
 import { streamFile } from './src/lib/stream-file.js';
 import { PlaybackSubtitles } from './src/lib/playback-subtitles.js';
 import { previewStart } from './src/lib/gallery.js';
@@ -63,7 +65,13 @@ const IGNORED_DIRS = new Set([
 ]);
 
 let deletingMovie = false;
-const drivePower = new DrivePower({ scanning: () => library.scanning || deletingMovie });
+const drivePower = new DrivePower({
+  scanning: () => library.scanning || deletingMovie,
+  verifyMount: async () => {
+    const info = await stat(CACHE_DIR);
+    if (!info.isDirectory()) throw new Error('Library cache is unavailable');
+  }
+});
 
 let library = {
   root: LIBRARY_ROOT,
@@ -73,6 +81,99 @@ let library = {
   directories: [],
   errors: []
 };
+let moviesById = new Map();
+let moviesByThumbnail = new Map();
+let libraryResponseCache = null;
+
+const SMALL_FILE_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+const SMALL_FILE_CACHE_MAX_ENTRY = 256 * 1024;
+const SMALL_FILE_CACHE_MAX_ENTRIES = 1024;
+const smallFileCache = new Map();
+let smallFileCacheBytes = 0;
+
+function reindexMovies(movies) {
+  const byId = new Map();
+  const byThumb = new Map();
+  for (const movie of movies) {
+    byId.set(movie.id, movie);
+    if (movie.thumbnail) byThumb.set(movie.thumbnail, movie);
+  }
+  moviesById = byId;
+  moviesByThumbnail = byThumb;
+  libraryResponseCache = null;
+}
+
+function acceptsGzip(request) {
+  const encoding = request?.headers?.['accept-encoding'];
+  return typeof encoding === 'string' && /\bgzip\b/i.test(encoding);
+}
+
+function getCachedLibrary(metadata, photos) {
+  if (
+    libraryResponseCache &&
+    libraryResponseCache.movies === library.movies &&
+    libraryResponseCache.generatedAt === library.generatedAt &&
+    libraryResponseCache.scanning === library.scanning &&
+    libraryResponseCache.metadata === metadata &&
+    libraryResponseCache.photos === photos
+  ) {
+    return libraryResponseCache;
+  }
+  const raw = Buffer.from(JSON.stringify({
+    ...library,
+    movies: applyMetadata(library.movies, metadata.movies),
+    folderTitles: metadata.folders,
+    artistPhotos: photos
+  }));
+  const gz = gzipSync(raw, { level: 4 });
+  libraryResponseCache = {
+    movies: library.movies,
+    generatedAt: library.generatedAt,
+    scanning: library.scanning,
+    metadata,
+    photos,
+    raw,
+    gz
+  };
+  return libraryResponseCache;
+}
+
+async function sendSmallFile(response, filePath, contentType, cacheControl) {
+  const info = await stat(filePath);
+  if (!info.isFile()) {
+    response.writeHead(404);
+    response.end('Not found');
+    return;
+  }
+  response.socket?.setNoDelay(true);
+  if (info.size <= SMALL_FILE_CACHE_MAX_ENTRY) {
+    const stamp = `${info.mtimeMs}:${info.size}`;
+    let entry = smallFileCache.get(filePath);
+    if (entry && entry.stamp === stamp) {
+      smallFileCache.delete(filePath);
+      smallFileCache.set(filePath, entry);
+    } else {
+      const data = await readFile(filePath);
+      if (entry) {
+        smallFileCacheBytes -= entry.data.length;
+        smallFileCache.delete(filePath);
+      }
+      while ((smallFileCacheBytes + data.length > SMALL_FILE_CACHE_MAX_BYTES || smallFileCache.size >= SMALL_FILE_CACHE_MAX_ENTRIES) && smallFileCache.size > 0) {
+        const oldestKey = smallFileCache.keys().next().value;
+        smallFileCacheBytes -= smallFileCache.get(oldestKey).data.length;
+        smallFileCache.delete(oldestKey);
+      }
+      entry = { stamp, data };
+      smallFileCache.set(filePath, entry);
+      smallFileCacheBytes += data.length;
+    }
+    response.writeHead(200, { 'content-type': contentType, 'content-length': entry.data.length, 'cache-control': cacheControl });
+    response.end(entry.data);
+    return;
+  }
+  response.writeHead(200, { 'content-type': contentType, 'content-length': info.size, 'cache-control': cacheControl });
+  createReadStream(filePath).pipe(response);
+}
 
 function run(command, args) {
   return new Promise((resolvePromise, rejectPromise) => {
@@ -98,12 +199,26 @@ function run(command, args) {
   });
 }
 
-function sendJson(response, statusCode, payload) {
+function sendJson(response, statusCode, payload, request) {
+  const raw = Buffer.from(JSON.stringify(payload));
+  if (raw.length >= 2048 && acceptsGzip(request)) {
+    const gz = gzipSync(raw, { level: 4 });
+    response.writeHead(statusCode, {
+      'content-type': 'application/json; charset=utf-8',
+      'content-encoding': 'gzip',
+      'content-length': gz.length,
+      vary: 'Accept-Encoding',
+      'cache-control': 'no-store'
+    });
+    response.end(gz);
+    return;
+  }
   response.writeHead(statusCode, {
     'content-type': 'application/json; charset=utf-8',
+    'content-length': raw.length,
     'cache-control': 'no-store'
   });
-  response.end(JSON.stringify(payload));
+  response.end(raw);
 }
 
 function readJsonBody(request) {
@@ -491,7 +606,7 @@ async function buildPreview(filePath, id, duration, moment) {
       '-c:v',
       'libx264',
       '-preset',
-      'veryfast',
+      'ultrafast',
       '-crf',
       '23',
       '-movflags',
@@ -514,6 +629,7 @@ async function loadCachedIndex() {
     library.directories = Array.isArray(library.directories) ? library.directories : await listLibraryDirectories();
     library.movies = Array.isArray(library.movies) ? describeMovies(library.movies) : [];
     if (library.movies.some((movie) => movie.hasEnglishSub === undefined)) await refreshEnglishSubtitleStatus(library.movies);
+    reindexMovies(library.movies);
   } catch {
     library = {
       root: LIBRARY_ROOT,
@@ -523,6 +639,7 @@ async function loadCachedIndex() {
       directories: await listLibraryDirectories(),
       errors: []
     };
+    reindexMovies(library.movies);
   }
 }
 
@@ -534,17 +651,23 @@ async function scanLibrary(scope = '') {
   if (library.scanning || deletingMovie) return library;
 
   const scanRoot = resolve(LIBRARY_ROOT, scope);
-  // Validate accessibility before changing the visible index.
-  await readdir(scanRoot);
-  if (library.scanning || deletingMovie) return library;
+  library.scanning = true;
+  libraryResponseCache = null;
+  try {
+    await readdir(scanRoot);
+  } catch (error) {
+    library.scanning = false;
+    libraryResponseCache = null;
+    throw error;
+  }
   const previous = new Map(library.movies.map((movie) => [movie.path, movie]));
   const previousById = new Map(library.movies.map((movie) => [movie.id, movie]));
   const retained = library.movies.filter((movie) => !pathWithin(movie.relativePath, scope));
   const previousDirectories = library.directories || [];
-  library.scanning = true;
   library.generatedAt = new Date().toISOString();
   library.movies = retained;
   library.errors = [];
+  reindexMovies(library.movies);
 
   await mkdir(THUMB_DIR, { recursive: true });
   const [paths, scannedDirectories] = await Promise.all([
@@ -615,7 +738,10 @@ async function scanLibrary(scope = '') {
           categories,
           hasEnglishSub
         });
-        if (movies.length % 8 === 0) library.movies = [...movies];
+        if (movies.length % 8 === 0) {
+          library.movies = [...movies];
+          reindexMovies(library.movies);
+        }
         continue;
       }
 
@@ -649,7 +775,10 @@ async function scanLibrary(scope = '') {
         preview: existsSync(join(PREVIEW_DIR, `${id}.mp4`)) ? `/previews/${id}.mp4` : null,
         failed
       });
-      if (movies.length % 4 === 0) library.movies = [...movies];
+      if (movies.length % 4 === 0) {
+        library.movies = [...movies];
+        reindexMovies(library.movies);
+      }
     } catch (error) {
       library.errors.push({ path: filePath, message: error.message });
     }
@@ -674,6 +803,7 @@ async function scanLibrary(scope = '') {
     directories: [...new Set(directories)].sort((a, b) => a.localeCompare(b)),
     errors: library.errors
   };
+  reindexMovies(library.movies);
 
   await writeFile(INDEX_PATH, JSON.stringify(library, null, 2));
   return library;
@@ -687,7 +817,7 @@ async function serveStatic(request, response) {
     let thumbPath = resolve(THUMB_DIR, requestPath.replace('/thumbs/', ''));
     const quality = url.searchParams.get('quality');
     if (quality === 'hd' || quality === 'cover') {
-      const movie = library.movies.find((item) => item.thumbnail === requestPath);
+      const movie = moviesByThumbnail.get(requestPath);
       if (movie) {
         try {
           const controller = new AbortController();
@@ -714,8 +844,7 @@ async function serveStatic(request, response) {
       return;
     }
 
-    response.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'public, max-age=31536000' });
-    createReadStream(thumbPath).pipe(response);
+    await sendSmallFile(response, thumbPath, 'image/jpeg', 'public, max-age=31536000');
     return;
   }
 
@@ -726,8 +855,7 @@ async function serveStatic(request, response) {
       response.end('Not found');
       return;
     }
-    response.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'public, max-age=31536000' });
-    createReadStream(photoPath).pipe(response);
+    await sendSmallFile(response, photoPath, 'image/jpeg', 'public, max-age=31536000');
     return;
   }
 
@@ -761,6 +889,20 @@ async function serveStatic(request, response) {
   createReadStream(filePath).pipe(response);
 }
 
+function warmMoviePlayback(movie) {
+  if (!movie) return;
+  if (['.mp4', '.m4v', '.mov'].includes(extname(movie.path).toLowerCase())) {
+    Promise.all([realpath(movie.path), realpath(LIBRARY_ROOT)])
+      .then(async ([path, root]) => {
+        if (!path.startsWith(root + '/')) return;
+        const info = await stat(path);
+        if (info.isFile() && info.size > 0) await mp4Faststart.get(path, info);
+      })
+      .catch(() => {});
+  }
+  playbackSubtitles.tracks(movie).catch(() => {});
+}
+
 async function handleApi(request, response) {
   const url = new URL(request.url, `http://${request.headers.host}`);
 
@@ -782,7 +924,7 @@ async function handleApi(request, response) {
     return;
   }
   if (url.pathname === '/api/profile' && request.method === 'GET') {
-    sendJson(response, 200, profile.state); return;
+    sendJson(response, 200, profile.state, request); return;
   }
   if (url.pathname === '/api/profile/import' && request.method === 'POST') {
     try {
@@ -807,7 +949,7 @@ async function handleApi(request, response) {
 
   const playbackRoute = /^\/api\/playback\/([^/]+)(?:\/(index\.m3u8|\d+\.ts|subtitles\/[^/]+\.vtt))?$/.exec(url.pathname);
   if (playbackRoute && ['GET', 'HEAD'].includes(request.method)) {
-    const movie = library.movies.find(item => item.id === decodeURIComponent(playbackRoute[1]));
+    const movie = moviesById.get(decodeURIComponent(playbackRoute[1]));
     if (!movie) { sendJson(response, 404, { error: 'Movie not found' }); return; }
     const controller = new AbortController();
     response.once('close', () => controller.abort());
@@ -839,9 +981,9 @@ async function handleApi(request, response) {
         const path = await playbackSubtitles.file(url.pathname.slice('/api/subtitles/file/'.length));
         await streamFile(request, response, path);
       } else {
-        const movie = library.movies.find(item => item.id === url.pathname.slice('/api/subtitles/'.length));
+        const movie = moviesById.get(url.pathname.slice('/api/subtitles/'.length));
         if (!movie) throw new Error('Movie not found');
-        sendJson(response, 200, { tracks: await playbackSubtitles.tracks(movie) });
+        sendJson(response, 200, { tracks: await playbackSubtitles.tracks(movie) }, request);
       }
     } catch (error) {
       if (!response.headersSent) sendJson(response, 404, { error: error.message });
@@ -851,13 +993,14 @@ async function handleApi(request, response) {
   }
 
   if (url.pathname.startsWith('/api/stream/') && ['GET', 'HEAD'].includes(request.method)) {
-    const movie = library.movies.find((item) => item.id === url.pathname.slice('/api/stream/'.length));
+    const movie = moviesById.get(url.pathname.slice('/api/stream/'.length));
     if (!movie) { sendJson(response, 404, { error: 'Movie not found' }); return; }
     try {
       const path = await realpath(movie.path);
       const root = await realpath(LIBRARY_ROOT);
       if (!path.startsWith(root + '/')) throw new Error('Video is outside the library');
-      await streamFile(request, response, path, { contentType: ['.mp4', '.m4v', '.mov'].includes(extname(path).toLowerCase()) ? 'video/mp4' : 'application/octet-stream' });
+      const isMp4 = ['.mp4', '.m4v', '.mov'].includes(extname(path).toLowerCase());
+      await streamFile(request, response, path, { contentType: isMp4 ? 'video/mp4' : 'application/octet-stream', faststart: isMp4 });
     } catch (error) {
       if (!response.headersSent) sendJson(response, 404, { error: error.message });
       else response.destroy(error);
@@ -872,8 +1015,25 @@ async function handleApi(request, response) {
 
   if (url.pathname === '/api/library' && request.method === 'GET') {
     await drivePower.connect();
-    const metadata = await catalogMetadata.current();
-    sendJson(response, 200, { ...library, movies: applyMetadata(library.movies, metadata.movies), folderTitles: metadata.folders, artistPhotos: await artistPhotos.current() });
+    const [metadata, photos] = await Promise.all([catalogMetadata.current(), artistPhotos.current()]);
+    const cached = getCachedLibrary(metadata, photos);
+    if (acceptsGzip(request)) {
+      response.writeHead(200, {
+        'content-type': 'application/json; charset=utf-8',
+        'content-encoding': 'gzip',
+        'content-length': cached.gz.length,
+        vary: 'Accept-Encoding',
+        'cache-control': 'no-store'
+      });
+      response.end(cached.gz);
+    } else {
+      response.writeHead(200, {
+        'content-type': 'application/json; charset=utf-8',
+        'content-length': cached.raw.length,
+        'cache-control': 'no-store'
+      });
+      response.end(cached.raw);
+    }
     return;
   }
 
@@ -931,7 +1091,7 @@ async function handleApi(request, response) {
         sendJson(response, 409, { error: 'Wait for the current scan or deletion to finish.' });
         return;
       }
-      const movie = library.movies.find((item) => item.id === id);
+      const movie = moviesById.get(id);
       if (!movie) {
         sendJson(response, 404, { error: 'Movie not found.' });
         return;
@@ -951,6 +1111,7 @@ async function handleApi(request, response) {
       await unlink(movie.path);
       library.movies = library.movies.filter((item) => item.id !== id);
       library.generatedAt = new Date().toISOString();
+      reindexMovies(library.movies);
       try {
         await writeFile(INDEX_PATH, JSON.stringify(library, null, 2));
       } catch (error) {
@@ -970,18 +1131,20 @@ async function handleApi(request, response) {
     try {
       const { id, moment } = await readJsonBody(request);
       if (moment !== undefined) previewStart(0, moment);
-      const movie = library.movies.find((item) => item.id === id);
+      const movie = moviesById.get(id);
       if (!movie) {
         sendJson(response, 404, { error: 'Movie not found' });
         return;
       }
 
+      warmMoviePlayback(movie);
       const controller = new AbortController();
       response.once('close', () => controller.abort());
       const preview = await generatePreview(movie.path, movie.id, movie.duration, moment, controller.signal);
       if (response.destroyed) return;
       if (moment === undefined) {
         movie.preview = preview;
+        libraryResponseCache = null;
         await writeFile(INDEX_PATH, JSON.stringify(library, null, 2));
       }
       sendJson(response, 200, { preview });
@@ -995,7 +1158,7 @@ async function handleApi(request, response) {
   if (url.pathname === '/api/open' && request.method === 'POST') {
     try {
       const { id } = await readJsonBody(request);
-      const movie = library.movies.find((item) => item.id === id);
+      const movie = moviesById.get(id);
       if (!movie) {
         sendJson(response, 404, { error: 'Movie not found' });
         return;
@@ -1030,20 +1193,40 @@ if (!library.generatedAt) {
   });
 }
 
-const server = http.createServer((request, response) => {
+const handleRequest = (request, response) => {
   const pending = request.url?.startsWith('/api/') ? handleApi(request, response) : serveStatic(request, response);
   pending.catch(error => {
     if (response.destroyed) return;
     if (response.headersSent) response.destroy(error);
     else sendJson(response, 500, { error: 'The library could not complete this request.' });
   });
-});
+};
 
-const listening = () => {
-  console.log(`Better Watch: http://${HOST}:${server.address().port}`);
+const listening = (server) => () => {
+  const address = server.address();
+  const host = typeof address === 'object' && address?.address ? address.address : HOST;
+  const port = typeof address === 'object' && address?.port ? address.port : PORT;
+  console.log(`Better Watch: http://${host}:${port}`);
   console.log(`Library root: ${LIBRARY_ROOT}`);
 };
 // systemd owns the listener so mobile access can start the library independently
 // of the Mac launcher, including after an older Mac build stops the service.
-if (process.env.LISTEN_PID === String(process.pid) && Number(process.env.LISTEN_FDS) === 1) server.listen({ fd: 3 }, listening);
-else server.listen(PORT, HOST, listening);
+const createHttpServer = () => {
+  const server = http.createServer(handleRequest);
+  server.keepAliveTimeout = 60_000;
+  server.headersTimeout = 65_000;
+  server.requestTimeout = 0;
+  server.on('connection', (socket) => socket.setNoDelay(true));
+  return server;
+};
+
+const listenFds = process.env.LISTEN_PID === String(process.pid) ? Number(process.env.LISTEN_FDS || 0) : 0;
+if (listenFds >= 1) {
+  for (let i = 0; i < listenFds; i++) {
+    const server = createHttpServer();
+    server.listen({ fd: 3 + i }, listening(server));
+  }
+} else {
+  const server = createHttpServer();
+  server.listen(PORT, HOST, listening(server));
+}

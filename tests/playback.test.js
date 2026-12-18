@@ -38,6 +38,13 @@ test('playback subtitle API serves matched English files with HEAD/ranges and re
     assert.equal((await fetch(base+'/api/subtitles/missing')).status,404);
     assert.equal((await fetch(base+'/api/subtitles/file/unknown')).status,404);
     assert.equal((await fetch(base+'/api/subtitles/file/%2e%2e%2fexample.srt')).status,404);
+    const libGzip=await fetch(base+'/api/library',{headers:{'accept-encoding':'gzip'}});
+    assert.equal(libGzip.status,200);
+    assert.equal(libGzip.headers.get('content-encoding'),'gzip');
+    assert.equal(libGzip.headers.get('vary'),'Accept-Encoding');
+    const libData=await libGzip.json();
+    assert.equal(libData.movies.length,1);
+    assert.equal(libData.movies[0].id,'fixture');
   } finally {
     if(child && child.exitCode===null){child.kill();await once(child,'exit');}
     await rm(temp,{recursive:true,force:true});

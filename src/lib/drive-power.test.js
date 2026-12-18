@@ -41,3 +41,34 @@ test('failed wake fails Connect and permits a later retry', async () => {
     await power.connect(); assert.equal(calls, 2);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test('warm connect skips redundant wake while mount is healthy and re-wakes on mount drop or expiry', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'drive-power-'));
+  let calls = 0;
+  let clock = 1000;
+  let mounted = true;
+  const power = new DrivePower({
+    activityPath: join(dir, 'activity'),
+    wake: async () => { calls++; },
+    verifyMount: async () => { if (!mounted) throw new Error('unmounted'); },
+    warmMs: 60_000,
+    now: () => clock
+  });
+  try {
+    await power.connect();
+    assert.equal(calls, 1);
+    clock += 10_000;
+    await power.connect();
+    assert.equal(calls, 1);
+    mounted = false;
+    await power.connect();
+    assert.equal(calls, 2);
+    mounted = true;
+    clock += 10_000;
+    await power.connect();
+    assert.equal(calls, 2);
+    clock += 61_000;
+    await power.connect();
+    assert.equal(calls, 3);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});

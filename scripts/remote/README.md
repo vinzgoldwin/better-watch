@@ -2,7 +2,7 @@
 
 Mac launcher: `~/Applications/Better Watch.app`.
 Remote project: `/home/kevin/Projects/better-watch`.
-The launcher starts the user service and opens an SSH tunnel from Mac localhost:3000 to remote localhost:3300. An enabled user socket listens on localhost:3300 and activates the service on demand, including when the Mac is off. The native app receives a seekable HTTP stream through its tunnel.
+An enabled user socket listens on `127.0.0.1:3300` and Tailscale `100.84.91.81:3300`, activating the service on demand including when the Mac is off. The Mac app connects directly over Tailscale (`http://100.84.91.81:3300`) to receive seekable HTTP streams without SSH tunnel overhead; `launch-mac.sh` remains available for localhost:3000 browser access.
 
 On Fedora 44, SELinux policy 44.9 or newer is required for SSH forwarding. This machine was updated to 44.9 while keeping enforcement enabled.
 
@@ -32,7 +32,7 @@ ssh asahi-codex 'systemctl --user status better-watch.service --no-pager'
 ssh asahi-codex 'journalctl --user -u better-watch.service -n 40 --no-pager'
 ```
 
-Mobile clients use [Better Watch over Tailscale](https://m1-asahi.taila125ad.ts.net:8449/). This endpoint was added with `tailscale serve --bg --https=8449 http://127.0.0.1:3300`; existing Serve routes are unchanged. Systemd user lingering is enabled on this server so the user socket survives logout.
+Native clients connect directly to `http://100.84.91.81:3300` over Tailscale. The former `https://m1-asahi.taila125ad.ts.net:8449` Serve route now belongs to another local app. Systemd user lingering is enabled on this server so the user socket survives logout.
 
 After installing this change, restart `better-watch.service` when nobody is playing a film so it loads the wake and activity integration. Installation alone does not restart an already running server.
 

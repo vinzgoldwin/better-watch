@@ -7,13 +7,24 @@ const exec = promisify(execFile);
 // One server contract for Mac, iPad, Android, and the web companion. The activity
 // file lives in /run, never on the HDD. No drive commands run unless opted in.
 export class DrivePower {
-  constructor({ activityPath = process.env.DRIVE_ACTIVITY_PATH, wake = () => exec('/usr/bin/sudo', ['-n', '/usr/local/sbin/better-watch-drive', 'wake'], { timeout: 45000 }), scanning = () => false } = {}) {
+  constructor({
+    activityPath = process.env.DRIVE_ACTIVITY_PATH,
+    wake = () => exec('/usr/bin/sudo', ['-n', '/usr/local/sbin/better-watch-drive', 'wake'], { timeout: 45000 }),
+    scanning = () => false,
+    verifyMount = null,
+    warmMs = 180_000,
+    now = () => Date.now()
+  } = {}) {
     this.path = activityPath;
     this.wake = wake;
     this.scanning = scanning;
+    this.verifyMount = verifyMount;
+    this.warmMs = warmMs;
+    this.now = now;
     this.active = 0;
     this.pending = Promise.resolve();
     this.waking = null;
+    this.lastWoken = 0;
   }
 
   async start() {
@@ -28,6 +39,7 @@ export class DrivePower {
 
   touch() {
     if (!this.path) return Promise.resolve();
+    if (this.lastWoken > 0) this.lastWoken = this.now();
     this.pending = this.pending.catch(() => {}).then(async () => {
       await writeFile(this.path + '.tmp', String(Number(process.hrtime.bigint()) / 1e9));
       await rename(this.path + '.tmp', this.path);
@@ -37,9 +49,22 @@ export class DrivePower {
 
   async connect() {
     if (!this.path) return;
+    if (this.verifyMount && this.lastWoken > 0 && this.now() - this.lastWoken < this.warmMs) {
+      try {
+        await this.verifyMount();
+        await this.touch();
+        return;
+      } catch {
+        this.lastWoken = 0;
+      }
+    }
     await this.touch();
     // Coalesce simultaneous connects; an uncached read guarantees physical wake.
-    if (!this.waking) this.waking = this.wake().finally(() => { this.waking = null; });
+    if (!this.waking) {
+      this.waking = this.wake()
+        .then(() => { this.lastWoken = this.now(); })
+        .finally(() => { this.waking = null; });
+    }
     await this.waking;
     await this.touch();
   }
