@@ -24,6 +24,7 @@ import { movieTitle } from './src/lib/titles.js';
 import { contentId } from './src/lib/content-id.js';
 import { CatalogMetadata, applyMetadata } from './src/lib/catalog-metadata.js';
 import { ArtistPhotos } from './src/lib/artist-photos.js';
+import { Posters, applyPosters } from './src/lib/posters.js';
 import {
   ENGLISH_SUB_COLLECTIONS,
   isEnglishSubtitleFile,
@@ -43,6 +44,8 @@ const PREVIEW_DIR = join(CACHE_DIR, 'previews');
 const INDEX_PATH = join(CACHE_DIR, 'index.json');
 const ARTIST_DIR = join(CACHE_DIR, 'artists');
 const artistPhotos = new ArtistPhotos(ARTIST_DIR);
+const POSTER_DIR = join(CACHE_DIR, 'posters');
+const posters = new Posters(POSTER_DIR);
 const catalogMetadata = new CatalogMetadata(process.env.METADATA_PATH || join(LIBRARY_ROOT, '.better-watch-metadata.json'));
 const playbackSubtitles = new PlaybackSubtitles(LIBRARY_ROOT);
 const browserPlayback = new BrowserPlayback(LIBRARY_ROOT, playbackSubtitles);
@@ -108,9 +111,10 @@ function acceptsGzip(request) {
   return typeof encoding === 'string' && /\bgzip\b/i.test(encoding);
 }
 
-function getCachedLibrary(metadata, photos) {
+function getCachedLibrary(metadata, photos, posterIds) {
   if (
     libraryResponseCache &&
+    libraryResponseCache.posterIds === posterIds &&
     libraryResponseCache.movies === library.movies &&
     libraryResponseCache.generatedAt === library.generatedAt &&
     libraryResponseCache.scanning === library.scanning &&
@@ -121,7 +125,7 @@ function getCachedLibrary(metadata, photos) {
   }
   const raw = Buffer.from(JSON.stringify({
     ...library,
-    movies: applyMetadata(library.movies, metadata.movies),
+    movies: applyPosters(applyMetadata(library.movies, metadata.movies), posterIds),
     folderTitles: metadata.folders,
     artistPhotos: photos
   }));
@@ -132,6 +136,7 @@ function getCachedLibrary(metadata, photos) {
     scanning: library.scanning,
     metadata,
     photos,
+    posterIds,
     raw,
     gz
   };
@@ -504,6 +509,19 @@ async function generateCover(movie, width, options) {
   }, options);
 }
 
+async function generatePosterCover(id, width, options) {
+  const path = join(THUMB_DIR, `${id}-poster-${width}.jpg`);
+  if (await cachedMedia(path)) return path;
+  return mediaQueue.enqueue(`poster:${id}:${width}`, async () => {
+    await mkdir(THUMB_DIR, { recursive: true });
+    try {
+      await run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-i', join(POSTER_DIR, `${id}.jpg`), '-frames:v', '1', '-vf', `scale=w='min(${width},iw)':h=-2`, '-q:v', '3', `${path}.partial.jpg`]);
+      await rename(`${path}.partial.jpg`, path);
+    } finally { await rm(`${path}.partial.jpg`, { force: true }); }
+    return path;
+  }, options);
+}
+
 async function buildThumb(filePath, id, duration) {
   await mkdir(THUMB_DIR, { recursive: true });
   const outPath = join(THUMB_DIR, `${id}-hd-v3.jpg`);
@@ -848,6 +866,31 @@ async function serveStatic(request, response) {
     return;
   }
 
+  if (requestPath.startsWith('/posters/')) {
+    const id = requestPath.slice('/posters/'.length).replace(/\.jpg$/, '');
+    let posterPath = join(POSTER_DIR, `${id}.jpg`);
+    if (!/^[\w-]+$/.test(id) || !existsSync(posterPath)) {
+      response.writeHead(404);
+      response.end('Not found');
+      return;
+    }
+    if (url.searchParams.get('quality') === 'cover') {
+      try {
+        const controller = new AbortController();
+        response.once('close', () => controller.abort());
+        posterPath = await generatePosterCover(id, url.searchParams.get('width') === '960' ? 960 : 480, { signal: controller.signal });
+        if (response.destroyed) return;
+      } catch {
+        if (response.destroyed) return;
+        response.writeHead(503, { 'cache-control': 'no-store' });
+        response.end('Cover generation failed');
+        return;
+      }
+    }
+    await sendSmallFile(response, posterPath, 'image/jpeg', 'public, max-age=31536000');
+    return;
+  }
+
   if (requestPath.startsWith('/artists/')) {
     const photoPath = resolve(ARTIST_DIR, requestPath.replace('/artists/', ''));
     if (!photoPath.startsWith(`${resolve(ARTIST_DIR)}/`) || !photoPath.endsWith('.jpg') || !existsSync(photoPath)) {
@@ -1025,8 +1068,8 @@ async function handleApi(request, response) {
 
   if (url.pathname === '/api/library' && request.method === 'GET') {
     await drivePower.connect();
-    const [metadata, photos] = await Promise.all([catalogMetadata.current(), artistPhotos.current()]);
-    const cached = getCachedLibrary(metadata, photos);
+    const [metadata, photos, posterIds] = await Promise.all([catalogMetadata.current(), artistPhotos.current(), posters.current()]);
+    const cached = getCachedLibrary(metadata, photos, posterIds);
     if (acceptsGzip(request)) {
       response.writeHead(200, {
         'content-type': 'application/json; charset=utf-8',

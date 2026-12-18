@@ -51,6 +51,12 @@ def iafd(name, doh):
     return None
 
 
+def javdatabase(name, doh):
+    slug = re.sub(r'[^a-z0-9]+', '-', unicodedata.normalize('NFKD', re.sub(r'\(.*?\)', '', name)).encode('ascii', 'ignore').decode().lower()).strip('-')
+    data = slug and fetch(f'https://www.javdatabase.com/idolimages/full/{slug}.webp', doh)
+    return data if data and data[:4] == b'RIFF' and data[8:12] == b'WEBP' else None
+
+
 def portrait(data, detector):
     image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
     if image is None:
@@ -60,13 +66,12 @@ def portrait(data, detector):
     small = cv2.resize(image, (round(width * scale), round(height * scale)))
     detector.setInputSize((small.shape[1], small.shape[0]))
     _, faces = detector.detect(small)
-    side = min(width, height)
-    left, top = (width - side) // 2, 0
-    if faces is not None:
-        x, y, face_width, face_height = max(faces, key=lambda face: face[2] * face[3] * face[14])[:4] / scale
-        side = int(min(max(face_width, face_height) * 2.4, width, height))
-        left = int(min(max(x + face_width / 2 - side / 2, 0), width - side))
-        top = int(min(max(y + face_height * 0.6 - side / 2, 0), height - side))
+    if faces is None:
+        return None
+    x, y, face_width, face_height = max(faces, key=lambda face: face[2] * face[3] * face[14])[:4] / scale
+    side = int(min(max(face_width, face_height) * 2.4, width, height))
+    left = int(min(max(x + face_width / 2 - side / 2, 0), width - side))
+    top = int(min(max(y + face_height * 0.6 - side / 2, 0), height - side))
     crop = cv2.resize(image[top:top + side, left:left + side], (SIZE, SIZE), interpolation=cv2.INTER_AREA)
     ok, encoded = cv2.imencode('.jpg', crop, [cv2.IMWRITE_JPEG_QUALITY, 86])
     return encoded.tobytes() if ok else None
@@ -100,7 +105,7 @@ def main():
         if name in index and (index[name] or not args.retry):
             continue
         photo = None
-        for source in (babepedia, iafd):
+        for source in (babepedia, iafd, javdatabase):
             data = source(name, args.doh)
             time.sleep(0.5)
             photo = data and portrait(data, detector)

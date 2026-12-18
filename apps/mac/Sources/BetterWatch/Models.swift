@@ -13,6 +13,7 @@ struct Movie: Codable, Identifiable, Hashable {
     var height: Int?
     var description: String?
     var releaseDate: String?
+    var studio: String?
     var categories: [String]?
     var artists: [String]?
     var thumbnail: String?
@@ -133,7 +134,7 @@ struct FilmQuery {
             (subfolder.isEmpty || m.folder == subfolder || m.folder.hasPrefix(subfolder + "/")) &&
             (artist.isEmpty || (m.artists ?? []).contains(artist)) &&
             (text.isEmpty || m.title.localizedStandardContains(text) || m.relativePath.localizedStandardContains(text) ||
-                (m.artists ?? []).contains { $0.localizedStandardContains(text) } || (m.categories ?? []).contains { $0.localizedStandardContains(text) }) &&
+                (m.studio ?? "").localizedStandardContains(text) || (m.artists ?? []).contains { $0.localizedStandardContains(text) } || (m.categories ?? []).contains { $0.localizedStandardContains(text) }) &&
             list.matches(marks[m.id] ?? Mark(), position: positions[m.id]) &&
             (!includeCategories || matchesCategories(m))
         }.sorted(by: sort.ordered)

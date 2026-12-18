@@ -589,6 +589,7 @@ private fun QuickLook(model: LibraryModel, movie: Movie, candidates: List<Movie>
                             movie.folder.removePrefix(model.folder).trimStart('/').takeIf { it.isNotEmpty() }?.let {
                                 MetaRow("Folder") { Box(Modifier.clickable { model.showFolder(movie) }.heightIn(min = 32.dp).testTag("film-folder"), contentAlignment = Alignment.CenterStart) { LinkText(folderDisplay(model.folderHome(movie), model.folder, model.folderTitles)) } }
                             }
+                            if (movie.studio.isNotEmpty()) MetaRow("Studio") { Box(Modifier.clickable { model.chooseStudio(movie.studio) }.heightIn(min = 32.dp).testTag("film-studio"), contentAlignment = Alignment.CenterStart) { LinkText(movie.studio) } }
                             if (movie.categories.isNotEmpty()) MetaRow("Categories") {
                                 FlowRow {
                                     movie.categories.forEachIndexed { index, name ->

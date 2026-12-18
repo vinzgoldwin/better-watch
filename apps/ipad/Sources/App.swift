@@ -253,6 +253,9 @@ struct MobileQuickLook: View {
                     }.buttonStyle(.plain)
                     Text(movie.displayTitle).font(.title2.bold())
                     Text(movie.facts).font(.subheadline).foregroundStyle(.secondary)
+                    if let studio = movie.studio {
+                        Button(studio) { store.chooseStudio(studio) }.font(.subheadline).foregroundStyle(coral).frame(minHeight: 44).accessibilityIdentifier("film-studio")
+                    }
                     let location = movie.location(in: store.query.folder)
                     if !location.isEmpty {
                         Button { store.showFolder(of: movie) } label: { Label(FolderBrowser.display(store.folderHome(of: movie), from: store.query.folder, titles: store.folderTitles), systemImage: "folder").lineLimit(1) }

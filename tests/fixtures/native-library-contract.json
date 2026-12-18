@@ -88,7 +88,8 @@
       ],
       "artists": [
         "Example Artist"
-      ]
+      ],
+      "studio": "Example Studio"
     }
   ],
   "marks": {
@@ -148,6 +149,15 @@
       },
       "expected": [
         "d"
+      ]
+    },
+    {
+      "name": "studio search",
+      "query": {
+        "search": "example studio"
+      },
+      "expected": [
+        "e"
       ]
     },
     {

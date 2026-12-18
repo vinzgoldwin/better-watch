@@ -169,6 +169,7 @@ import UniformTypeIdentifiers
     }
     func folderHome(of movie: Movie) -> String { FolderBrowser.home(of: movie.folder, root: movie.topFolder, in: movies) }
     func chooseCast(_ artist: String) { selected = nil; chooseArtist(artist) }
+    func chooseStudio(_ studio: String) { selected = nil; picking = false; showArtists = false; query.search = studio; query.categories = []; query.subfolder = ""; query.artist = "" }
     func backToArtists() { picking = false; query.artist = ""; showArtists = true }
     var canPick: Bool { !filtering && filtered.contains { marks[$0.id]?.watched != true } }
     func open(_ movie: Movie) { picking = false; selected = movie }

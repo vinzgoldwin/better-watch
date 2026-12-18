@@ -347,6 +347,7 @@ private fun TvDetails(model: LibraryModel, movie: Movie, candidates: List<Movie>
             movie.folder.removePrefix(model.folder).trimStart('/').takeIf { it.isNotEmpty() }?.let { location ->
                 TvAction(folderDisplay(model.folderHome(movie), model.folder, model.folderTitles), { model.showFolder(movie) }, Modifier.testTag("tv-film-folder"), icon = Icons.Outlined.Folder)
             }
+            if (movie.studio.isNotEmpty()) TvAction(movie.studio, { model.chooseStudio(movie.studio) }, Modifier.testTag("tv-film-studio"), icon = Icons.Outlined.Movie)
             if (movie.artists.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
                 itemsIndexed(movie.artists) { index, name -> TvAction(name, { model.chooseCast(name) }, Modifier.testTag("tv-cast-$index"), icon = Icons.Outlined.Person) }
             }

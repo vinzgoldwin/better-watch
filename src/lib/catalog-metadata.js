@@ -1,4 +1,5 @@
 import { readFile, stat } from 'node:fs/promises';
+import { readReleaseDate } from './release-date.js';
 
 const strings = (value) => Array.isArray(value) && value.every((item) => typeof item === 'string' && item.trim());
 
@@ -8,6 +9,9 @@ function entry(value) {
   if (typeof value.title === 'string' && value.title.trim()) result.title = value.title.trim();
   if (strings(value.artists)) result.artists = value.artists;
   if (strings(value.categories)) result.categories = value.categories;
+  const releaseDate = typeof value.releaseDate === 'string' ? readReleaseDate({ release_date: value.releaseDate }) : null;
+  if (releaseDate) result.releaseDate = releaseDate;
+  if (typeof value.studio === 'string' && value.studio.trim()) result.studio = value.studio.trim();
   if (typeof value.folder === 'string' && value.folder.trim()) result.folder = value.folder.trim().replace(/\/+$/, '');
   return Object.keys(result).length ? result : null;
 }

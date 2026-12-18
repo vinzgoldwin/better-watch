@@ -37,7 +37,7 @@ data class FilmQuery(
             val mark = marks[m.id] ?: Marks()
             (folder.isEmpty() || m.topFolder == folder) && (subfolder.isEmpty() || m.folder == subfolder || m.folder.startsWith("$subfolder/")) &&
             (artist.isEmpty() || artist in m.artists) && (text.isEmpty() || m.title.searchKey().contains(text) || m.relativePath.searchKey().contains(text) ||
-                m.artists.any { it.searchKey().contains(text) } || m.categories.any { it.searchKey().contains(text) }) &&
+                m.studio.searchKey().contains(text) || m.artists.any { it.searchKey().contains(text) } || m.categories.any { it.searchKey().contains(text) }) &&
             matchesCategories(m) &&
             when (list) { SavedList.ALL -> true; SavedList.CONTINUING -> !mark.watched && (positions[m.id]?.resume ?: 0.0) > 0; SavedList.FAVORITE -> mark.favorite; SavedList.LATER -> mark.watchLater; SavedList.WATCHED -> mark.watched; SavedList.UNWATCHED -> !mark.watched }
         }.sortedWith(order)

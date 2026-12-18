@@ -21,14 +21,14 @@ private fun JSONObject.text(key: String) = if (isNull(key)) "" else optString(ke
 data class Movie(val id: String, val title: String, val folder: String, val topFolder: String,
     val duration: Double, val size: Double, val modified: Double, val release: String,
     val height: Int, val description: String, val thumbnail: String,
-    val categories: List<String>, val artists: List<String>, val english: Boolean, val relativePath: String = "$folder/$title") {
+    val categories: List<String>, val artists: List<String>, val english: Boolean, val relativePath: String = "$folder/$title", val studio: String = "") {
     val displayTitle = title.replace(Regex("\\s*\\[HD]\\s*$"), "")
     fun byline(excluding: String = "") = listOf(artists.filter { it != excluding }.joinToString(", "), release.take(4)).filter { it.isNotEmpty() }.joinToString(", ")
     val facts get() = listOf(release.take(4), if (duration > 0) "${(duration / 60).toInt().coerceAtLeast(1)}m" else "", if (height > 0) "${height}p" else "").filter { it.isNotEmpty() }.joinToString(", ")
     companion object {
         fun parse(j: JSONObject) = Movie(j.getString("id"), j.getString("title"), j.optString("folder"), j.optString("topFolder"),
             j.optDouble("duration", 0.0), j.optDouble("size", 0.0), j.optDouble("modified", 0.0), j.text("releaseDate"), j.optInt("height"), j.text("description"), j.text("thumbnail"),
-            j.optJSONArray("categories")?.strings() ?: emptyList(), j.optJSONArray("artists")?.strings() ?: emptyList(), j.optBoolean("hasEnglishSub"), j.optString("relativePath", "${j.optString("folder")}/${j.getString("title")}"))
+            j.optJSONArray("categories")?.strings() ?: emptyList(), j.optJSONArray("artists")?.strings() ?: emptyList(), j.optBoolean("hasEnglishSub"), j.optString("relativePath", "${j.optString("folder")}/${j.getString("title")}"), j.text("studio"))
     }
 }
 data class Marks(val favorite: Boolean = false, val watchLater: Boolean = false, val watched: Boolean = false) {
@@ -221,6 +221,7 @@ class LibraryModel(application: Application) : AndroidViewModel(application) {
     }
     fun folderHome(movie: Movie) = folderHome(movie.folder, movie.topFolder, movies)
     fun chooseCast(value: String) { selected = null; chooseArtist(value) }
+    fun chooseStudio(value: String) { selected = null; picking = false; artistsVisible = false; search = value; category = emptySet(); subfolder = ""; artist = "" }
     fun chooseFolder(value: String) { picking = false; folder = value; subfolder = ""; artist = ""; category = emptySet(); artistsVisible = false }
     override fun onCleared() { disconnect(); writes.close() }
 }

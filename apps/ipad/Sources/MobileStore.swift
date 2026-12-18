@@ -96,6 +96,7 @@ import SwiftUI
     }
     func folderHome(of movie: Movie) -> String { FolderBrowser.home(of: movie.folder, root: movie.topFolder, in: movies) }
     func chooseCast(_ artist: String) { selected = nil; chooseArtist(artist) }
+    func chooseStudio(_ studio: String) { selected = nil; picking = false; query.search = studio; query.categories = []; query.subfolder = ""; query.artist = "" }
     func backToArtists() { picking = false; query.artist = ""; artistsVisible = true }
     func choose(folder: String) { artistsVisible = false; query.folder = folder; query.subfolder = ""; query.artist = ""; query.categories = [] }
     var canPick: Bool { !filtering && filtered.contains { marks[$0.id]?.watched != true } }

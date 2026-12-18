@@ -707,6 +707,9 @@ struct QuickLook: View {
                         LinkButton(title: FolderBrowser.display(store.folderHome(of: movie), from: store.query.folder, titles: store.folderTitles), help: "Show films in \(FolderBrowser.leaf(store.folderHome(of: movie), titles: store.folderTitles))") { store.showFolder(of: movie) }
                     }
                 }
+                if let studio = movie.studio {
+                    GridRow { label("Studio"); LinkButton(title: studio, help: "Show films from \(studio)") { store.chooseStudio(studio) } }
+                }
                 if let tags = movie.categories, !tags.isEmpty {
                     GridRow { label("Categories"); links(tags, help: { "Filter by \($0)" }) { store.chooseCategory($0) } }
                 }

@@ -85,6 +85,14 @@ for (const withAudio of [false, true]) test(`preview API caches playable moments
     const largeCover = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=width,height', '-of', 'json', join(root, '.better-watch-cache/thumbs/fixture-cover-960-v1.jpg')], { encoding: 'utf8' }));
     assert.equal(largeCover.streams[0].width, withAudio ? 960 : 160);
     assert.equal(largeCover.streams[0].height, withAudio ? 540 : 90);
+    assert.equal((await (await fetch(`${url}/api/library`)).json()).movies[0].thumbnail, '/thumbs/fixture.jpg');
+    await mkdir(join(root, '.better-watch-cache/posters'));
+    execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=size=1280x720', '-frames:v', '1', join(root, '.better-watch-cache/posters/fixture.jpg')]);
+    assert.equal((await (await fetch(`${url}/api/library`)).json()).movies[0].thumbnail, '/posters/fixture.jpg');
+    assert.equal((await fetch(`${url}/posters/fixture.jpg?quality=cover&width=480`)).status, 200);
+    const posterCover = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=width,height', '-of', 'json', join(root, '.better-watch-cache/thumbs/fixture-poster-480.jpg')], { encoding: 'utf8' }));
+    assert.deepEqual([posterCover.streams[0].width, posterCover.streams[0].height], [480, 270]);
+    assert.equal((await fetch(`${url}/posters/missing.jpg`)).status, 404);
     const index = JSON.parse(await readFile(join(root, '.better-watch-cache/index.json'), 'utf8'));
     assert.equal(index.movies[0].preview, undefined, 'moment requests do not overwrite the legacy preview');
   } finally {
