@@ -11,6 +11,7 @@ import { SharedProfile } from './src/lib/shared-profile.js';
 import { BrowserPlayback, vodPlaylist } from './src/lib/browser-playback.js';
 import { enrichMoviesWithArtists } from './src/lib/artists.js';
 import { embeddedDescription } from './src/lib/descriptions.js';
+import { readFinderMetadata } from './src/lib/finder-metadata.js';
 import { readReleaseDate } from './src/lib/release-date.js';
 import { MediaQueue } from './src/lib/media-queue.js';
 import { streamFile } from './src/lib/stream-file.js';
@@ -141,26 +142,6 @@ function parseDuration(value) {
   return Number.isFinite(duration) && duration > 0 ? Math.round(duration) : null;
 }
 
-async function readFinderComment(filePath) {
-  try {
-    const output = await run('mdls', ['-raw', '-name', 'kMDItemFinderComment', filePath]);
-    const comment = output.trim();
-    if (!comment || comment === '(null)') return null;
-    return comment.replace(/\r\n/g, '\n');
-  } catch {
-    return null;
-  }
-}
-
-async function readFinderTags(filePath) {
-  try {
-    const output = await run('mdls', ['-raw', '-name', 'kMDItemUserTags', filePath]);
-    return output.trim() === '(null)' ? '' : output;
-  } catch {
-    return '';
-  }
-}
-
 async function collectEnglishSubtitleKeys(dir, collection, found) {
   let entries = [];
   try {
@@ -209,7 +190,7 @@ async function refreshEnglishSubtitleStatus(movies) {
 
   for (const movie of movies) {
     const collection = movie.relativePath.split('/')[0]?.toLowerCase();
-    const finderTags = ENGLISH_SUB_COLLECTIONS.has(collection) ? await readFinderTags(movie.path) : '';
+    const finderTags = ENGLISH_SUB_COLLECTIONS.has(collection) ? (await readFinderMetadata(movie.path)).tags : [];
     movie.hasEnglishSub = movieHasEnglishSub({
       relativePath: movie.relativePath,
       finderTags,
@@ -592,10 +573,8 @@ async function scanLibrary(scope = '') {
       ids.add(id);
       const cached = known?.id === id ? known : previousById.get(id);
       const collection = relativePath.split('/')[0]?.toLowerCase();
-      const [finderComment, finderTags] = await Promise.all([
-        readFinderComment(filePath),
-        ENGLISH_SUB_COLLECTIONS.has(collection) ? readFinderTags(filePath) : Promise.resolve('')
-      ]);
+      const { comment: finderComment, tags } = await readFinderMetadata(filePath);
+      const finderTags = ENGLISH_SUB_COLLECTIONS.has(collection) ? tags : [];
       const hasEnglishSub = movieHasEnglishSub({ relativePath, finderTags, subtitleKeys });
 
       const unchanged = cached?.id === id;

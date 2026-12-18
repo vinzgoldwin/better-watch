@@ -47,10 +47,10 @@ export function subtitleCatalogKey(collection, mediaKey) {
   return `${collection.toLowerCase()}:${mediaKey}`;
 }
 
-export function movieHasEnglishSub({ relativePath, finderTags = '', subtitleKeys = new Set() }) {
+export function movieHasEnglishSub({ relativePath, finderTags = [], subtitleKeys = new Set() }) {
   if (!isEnglishSubCollection(relativePath)) return false;
   if (hasEnglishSubWording(relativePath)) return true;
-  if (/\bgreen\b/i.test(finderTags)) return true;
+  if (finderTags.some((tag) => tag.toLowerCase() === 'green')) return true;
 
   const collection = collectionFromRelativePath(relativePath);
   return subtitleKeys.has(subtitleCatalogKey(collection, normalizedMovieKey(relativePath)));
