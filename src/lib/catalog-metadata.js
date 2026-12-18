@@ -12,6 +12,8 @@ function entry(value) {
   const releaseDate = typeof value.releaseDate === 'string' ? readReleaseDate({ release_date: value.releaseDate }) : null;
   if (releaseDate) result.releaseDate = releaseDate;
   if (typeof value.studio === 'string' && value.studio.trim()) result.studio = value.studio.trim();
+  if (typeof value.series === 'string') result.series = value.series.trim();
+  if (Number.isInteger(value.part) && value.part > 0) result.part = value.part;
   if (typeof value.folder === 'string' && value.folder.trim()) result.folder = value.folder.trim().replace(/\/+$/, '');
   return Object.keys(result).length ? result : null;
 }

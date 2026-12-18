@@ -37,6 +37,14 @@ final class LibraryTests: XCTestCase {
         let legacy = try JSONDecoder().decode(Movie.self, from: JSONSerialization.data(withJSONObject: payload))
         XCTAssertNil(legacy.hasEnglishSub)
     }
+    func testNextPartResolvesTheServerLinkWithinTheLibrary() throws {
+        var payload = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(movie("1"))) as? [String: Any])
+        payload["nextPart"] = "2"
+        let first = try JSONDecoder().decode(Movie.self, from: JSONSerialization.data(withJSONObject: payload))
+        XCTAssertEqual([movie("2"), first].nextPart(of: first)?.id, "2")
+        XCTAssertNil([first].nextPart(of: first))
+        XCTAssertNil([first, movie("2")].nextPart(of: movie("2")))
+    }
     func testShortPreviewAndRelativeFolder() {
         XCTAssertEqual(momentSeconds(3,2),0)
         XCTAssertEqual(momentSeconds(600,0),72)

@@ -577,6 +577,7 @@ private fun QuickLook(model: LibraryModel, movie: Movie, candidates: List<Movie>
                         }
                         if (movie.description.isNotBlank() && movie.description != "null") SelectionContainer { Text(movie.description, fontSize = 14.sp, lineHeight = 21.sp, color = Color.White.copy(alpha = 0.88f)) }
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            model.nextPart(movie)?.let { next -> MetaRow("Next part") { Box(Modifier.clickable { model.open(next) }.heightIn(min = 32.dp).testTag("film-next-part"), contentAlignment = Alignment.CenterStart) { LinkText(next.displayTitle) } } }
                             if (movie.artists.isNotEmpty()) MetaRow("Artists") {
                                 FlowRow(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     movie.artists.forEachIndexed { index, name ->
@@ -735,6 +736,13 @@ private fun NativePlayer(model: LibraryModel, movie: Movie, close: () -> Unit) {
                             FilterChip("Close", Modifier.height(44.dp)) { close() }
                             PrimaryButton("Try Again", null) { attempt++ }
                         }
+                    }
+                }
+                model.nextPart(movie)?.takeIf { session.completed && session.error == null }?.let { next ->
+                    Column(Modifier.align(Alignment.Center).padding(24.dp).widthIn(max = 420.dp).background(Raised, RoundedCornerShape(12.dp)).border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp)).padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Text(next.displayTitle, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                        PrimaryButton("Next Part", Icons.Filled.SkipNext, Modifier.testTag("player-next-part")) { model.playing = next }
                     }
                 }
                 if (show) {

@@ -86,7 +86,7 @@ struct MobileRoot: View {
                 ToolbarItem(placement: .topBarTrailing) { Text(store.artistsVisible ? "\(store.artistIndex.visible(artistSearch).count) artists" : "\(store.filtered.count) films").font(.caption).foregroundStyle(.secondary) } }
         }
         .sheet(item: $store.selected, onDismiss: { store.previewDismissed() }) { MobileQuickLook(movie: $0).environmentObject(store).id($0.id) }
-        .fullScreenCover(item: $store.playing) { MobilePlayer(playback: $0, close: store.closePlayback) }
+        .fullScreenCover(item: $store.playing) { MobilePlayer(playback: $0, close: store.closePlayback, next: store.movies.nextPart(of: $0.movie), playNext: store.playNextPart) }
         .sheet(isPresented: $settings) { ServerSettings().environmentObject(store) }
         .alert("Better Watch", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
             Button("Reconnect") { Task { await store.connect() } }; Button("OK", role: .cancel) { }
@@ -256,6 +256,10 @@ struct MobileQuickLook: View {
                     if let studio = movie.studio {
                         Button(studio) { store.chooseStudio(studio) }.font(.subheadline).foregroundStyle(coral).frame(minHeight: 44).accessibilityIdentifier("film-studio")
                     }
+                    if let next = store.movies.nextPart(of: movie) {
+                        Button { store.open(next) } label: { Label("Next part: \(next.displayTitle)", systemImage: "forward.end").lineLimit(1) }
+                            .font(.subheadline).foregroundStyle(coral).frame(minHeight: 44).accessibilityIdentifier("film-next-part")
+                    }
                     let location = movie.location(in: store.query.folder)
                     if !location.isEmpty {
                         Button { store.showFolder(of: movie) } label: { Label(FolderBrowser.display(store.folderHome(of: movie), from: store.query.folder, titles: store.folderTitles), systemImage: "folder").lineLimit(1) }
@@ -315,6 +319,8 @@ struct MobileQuickLook: View {
 struct MobilePlayer: View {
     @ObservedObject var playback: NativePlayback
     let close: () -> Void
+    let next: Movie?
+    let playNext: () -> Void
     @State private var visible = true
     @State private var reveal = UUID()
     @State private var scrub: Double?
@@ -400,6 +406,13 @@ struct MobilePlayer: View {
                         }.font(.title2).buttonStyle(.plain).frame(minHeight: 44)
                     }.padding(.horizontal, 20).padding(.bottom, 12).background(.black.opacity(0.8))
                 }.foregroundStyle(.white)
+            }
+            if playback.completed, playback.error == nil, let next {
+                VStack(spacing: 16) {
+                    Text(next.displayTitle).font(.title3.weight(.semibold)).foregroundStyle(.white).multilineTextAlignment(.center).lineLimit(2)
+                    Button(action: playNext) { Label("Next Part", systemImage: "forward.end.fill").font(.headline).padding(.horizontal, 12).frame(minHeight: 44) }
+                        .buttonStyle(.borderedProminent).tint(coral).accessibilityIdentifier("player-next-part")
+                }.frame(maxWidth: 420).padding(24).background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 12))
             }
         }.statusBarHidden()
             .focusable().focusEffectDisabled().focused($playerFocused)

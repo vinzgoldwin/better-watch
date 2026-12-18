@@ -54,7 +54,7 @@ struct SubtitleCue {
     private var lastSaved = Date.distantPast
     private var closed = false
     private var fallback = false
-    private var completed = false
+    @Published private(set) var completed = false
     private var preparing = true
     private var seekTarget: Double?
     init(movie: Movie) {

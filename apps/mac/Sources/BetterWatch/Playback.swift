@@ -249,6 +249,8 @@ struct FilmPlayer: View {
     let close: () -> Void
     let closeTab: () -> Void
     let retry: () -> Void
+    let next: Movie?
+    let playNext: () -> Void
     @State private var controls = true
     @State private var showDescription = false
     @State private var showTracks = false
@@ -281,6 +283,13 @@ struct FilmPlayer: View {
                     }
                 }
                     .padding(24).background(raised,in:RoundedRectangle(cornerRadius:12,style:.continuous)).overlay(RoundedRectangle(cornerRadius:12,style:.continuous).strokeBorder(Color.white.opacity(0.08),lineWidth:1))
+            }
+            if playback.ended, playback.error == nil, let next {
+                VStack(spacing:16) {
+                    Text(next.displayTitle).font(.title3.weight(.semibold)).multilineTextAlignment(.center).lineLimit(2)
+                    Button { showCursor(); playNext() } label: { Label("Next Part", systemImage:"forward.end.fill") }.buttonStyle(PrimaryButtonStyle()).keyboardShortcut(.defaultAction)
+                }
+                    .frame(maxWidth:420).padding(24).background(raised,in:RoundedRectangle(cornerRadius:12,style:.continuous)).overlay(RoundedRectangle(cornerRadius:12,style:.continuous).strokeBorder(Color.white.opacity(0.08),lineWidth:1))
             }
             if controls && playback.error == nil {
                 VStack {

@@ -347,6 +347,7 @@ private fun TvDetails(model: LibraryModel, movie: Movie, candidates: List<Movie>
             movie.folder.removePrefix(model.folder).trimStart('/').takeIf { it.isNotEmpty() }?.let { location ->
                 TvAction(folderDisplay(model.folderHome(movie), model.folder, model.folderTitles), { model.showFolder(movie) }, Modifier.testTag("tv-film-folder"), icon = Icons.Outlined.Folder)
             }
+            model.nextPart(movie)?.let { next -> TvAction("Next part: ${next.displayTitle}", { model.open(next) }, Modifier.testTag("tv-film-next-part"), icon = Icons.Outlined.SkipNext) }
             if (movie.studio.isNotEmpty()) TvAction(movie.studio, { model.chooseStudio(movie.studio) }, Modifier.testTag("tv-film-studio"), icon = Icons.Outlined.Movie)
             if (movie.artists.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
                 itemsIndexed(movie.artists) { index, name -> TvAction(name, { model.chooseCast(name) }, Modifier.testTag("tv-cast-$index"), icon = Icons.Outlined.Person) }
@@ -450,7 +451,7 @@ private fun TvPlayer(model: LibraryModel, movie: Movie, close: () -> Unit) {
     var panel by remember { mutableStateOf<String?>(null) }
     var interaction by remember { mutableIntStateOf(0) }
     var seekNotice by remember { mutableStateOf<String?>(null) }
-    val surface = remember { FocusRequester() }; val play = remember { FocusRequester() }
+    val surface = remember { FocusRequester() }; val play = remember { FocusRequester() }; val nextFocus = remember { FocusRequester() }
     val lifecycle = LocalLifecycleOwner.current
     DisposableEffect(session, lifecycle) {
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) session.pause() }
@@ -458,12 +459,14 @@ private fun TvPlayer(model: LibraryModel, movie: Movie, close: () -> Unit) {
         onDispose { lifecycle.lifecycle.removeObserver(observer); session.close() }
     }
     val preparing = session.loading || (!session.videoReady && session.error == null)
-    val show = controls || session.error != null
+    val next = model.nextPart(movie)?.takeIf { session.completed && session.error == null }
+    val show = controls || session.error != null || next != null
     LaunchedEffect(session.paused) { controls = true; interaction++ }
     LaunchedEffect(interaction, panel, session.error) {
         if (panel == null && session.error == null) { delay(3000); controls = false }
     }
     LaunchedEffect(show) { if (show) play.requestFocus() else surface.requestFocus() }
+    LaunchedEffect(next) { if (next != null) nextFocus.requestFocus() }
     LaunchedEffect(seekNotice) { if (seekNotice != null) { delay(1000); seekNotice = null } }
     BackHandler { if (show && session.error == null && !preparing) { controls = false } else close() }
     fun skip(seconds: Double) { session.seek(session.position + seconds); seekNotice = (if (seconds > 0) "+5" else "−5") + " seconds" }
@@ -495,6 +498,7 @@ private fun TvPlayer(model: LibraryModel, movie: Movie, close: () -> Unit) {
                     TvAction(if (session.paused) "Play" else "Pause", { session.toggle(); interaction++ }, Modifier.focusRequester(play).testTag("tv-player-toggle"), icon = if (session.paused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause)
                     TvAction("5s", { skip(-5.0); interaction++ }, Modifier.testTag("tv-seek-back"), icon = Icons.Outlined.Replay5)
                     TvAction("5s", { skip(5.0); interaction++ }, Modifier.testTag("tv-seek-forward"), icon = Icons.Outlined.Forward5)
+                    next?.let { TvAction("Next part", { model.playing = it }, Modifier.focusRequester(nextFocus).testTag("tv-player-next-part"), icon = Icons.Outlined.SkipNext) }
                     Spacer(Modifier.weight(1f))
                     TvAction("Info", { panel = "description" }, Modifier.testTag("tv-info"), icon = Icons.Outlined.Info)
                     TvAction("Audio / CC", { panel = "tracks" }, Modifier.testTag("tv-tracks"), icon = Icons.Outlined.ClosedCaption)

@@ -46,7 +46,7 @@ class PlaybackSession(context: Context, val movie: Movie, private val library: L
     private var timer: Job? = null
     private var fallback = false
     private var closed = false
-    private var completed = false
+    var completed by mutableStateOf(false); private set
     private var lastSave = 0L
     init {
         player.addListener(object : Player.Listener {

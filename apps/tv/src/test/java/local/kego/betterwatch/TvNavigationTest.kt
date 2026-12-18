@@ -139,6 +139,24 @@ class TvNavigationTest {
         compose.onNodeWithTag("tv-nav-ALL").assertIsFocused()
     }
 
+    @Test fun nextPartIsReachableFromDetailsAndFocusedWhenAFilmEnds() {
+        key(Key.DirectionRight); key(Key.DirectionRight)
+        compose.onNodeWithTag("tv-movie-film-02").assertIsFocused()
+        key(Key.DirectionCenter)
+        compose.onNodeWithTag("tv-film-next-part").assertTextContains("Next part: Film 03")
+        compose.onNodeWithTag("tv-play").assertIsFocused()
+        key(Key.DirectionCenter)
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("Pause").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("tv-player-next-part").assertDoesNotExist()
+        repeat(17) { key(Key.MediaFastForward) }
+        compose.waitUntil(15_000) { compose.onAllNodesWithTag("tv-player-next-part").fetchSemanticsNodes().isNotEmpty() }
+        compose.mainClock.advanceTimeBy(3200)
+        compose.onNodeWithTag("tv-player-next-part").assertIsFocused()
+        key(Key.DirectionCenter)
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("Film 03").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("tv-player-next-part").assertDoesNotExist()
+    }
+
     @Test fun pausedControlsHideAndRemoteSeekingKeepsFocusOnTheVideo() {
         key(Key.DirectionCenter); key(Key.DirectionCenter)
         await("tv-player-toggle")

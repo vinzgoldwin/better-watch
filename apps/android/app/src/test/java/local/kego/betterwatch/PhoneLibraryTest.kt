@@ -38,6 +38,31 @@ class PhoneLibraryTest {
         }
     }
 
+    @Test fun nextPartOpensFromDetailsAndWhenAFilmEnds() {
+        ApplicationProvider.getApplicationContext<Context>().getSharedPreferences("library", 0).edit()
+            .putString("server", "http://127.0.0.1:3399").commit()
+        ActivityScenario.launch(MainActivity::class.java).use {
+            compose.waitUntil(20_000) { compose.onAllNodesWithTag("movie-compatible").fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty() }
+            compose.onNodeWithTag("film-search").performTextInput("Film 0")
+            compose.waitUntil(5000) { compose.onAllNodesWithTag("movie-compatible").fetchSemanticsNodes().isEmpty() }
+            compose.onNodeWithTag("movie-film-02").performClick()
+            compose.onNodeWithTag("film-next-part").assertTextEquals("Film 03").performClick()
+            compose.onNode(hasText("Film 03") and hasAnyAncestor(isDialog()) and !hasTestTag("film-next-part")).assertExists()
+            compose.onNodeWithTag("film-next-part").assertTextEquals("Film 04")
+            compose.onNodeWithTag("play-film").performClick()
+            compose.waitUntil(10_000) { compose.onAllNodesWithContentDescription("Pause").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag("player-next-part").assertDoesNotExist()
+            compose.onNodeWithTag("playback-position").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(88f) }
+            compose.waitUntil(15_000) { compose.onAllNodesWithTag("player-next-part").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNode(hasText("Film 04") and hasAnyAncestor(isDialog())).assertExists()
+            compose.onNodeWithTag("player-next-part").performClick()
+            compose.waitUntil(10_000) { compose.onAllNodesWithTag("player-next-part").fetchSemanticsNodes().isEmpty() }
+            compose.waitUntil(10_000) { compose.onAllNodesWithContentDescription("Pause").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNode(hasText("Film 04") and hasAnyAncestor(isDialog())).assertExists()
+            compose.onNode(hasText("Film 03") and hasAnyAncestor(isDialog())).assertDoesNotExist()
+        }
+    }
+
     @Test fun pausedControlsHideAndQuickSeekingKeepsThemHidden() {
         ApplicationProvider.getApplicationContext<Context>().getSharedPreferences("library", 0).edit()
             .putString("server", "http://127.0.0.1:3399").commit()

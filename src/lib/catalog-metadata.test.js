@@ -18,13 +18,13 @@ test('curated metadata overrides titles, artists, categories and folder names by
     assert.deepEqual(applyMetadata(movies, (await metadata.current()).movies), movies);
 
     await writeFile(path, JSON.stringify({ movies: {
-      a: { title: 'Clean A', categories: ['Office'], releaseDate: '2021-02-03', studio: ' MissaX ', ignored: true },
-      b: { title: '', artists: 'nobody', categories: [1], releaseDate: '2021-02-30', studio: ' ' }
+      a: { title: 'Clean A', categories: ['Office'], releaseDate: '2021-02-03', studio: ' MissaX ', series: ' The Cure ', part: 2, ignored: true },
+      b: { title: '', artists: 'nobody', categories: [1], releaseDate: '2021-02-30', studio: ' ', series: 3, part: 0 }
     }, folders: { 't7/Im Here': "I'm Here", 't7/Blank': ' ' } }));
     const current = await metadata.current();
     assert.deepEqual(current.folders, { 't7/Im Here': "I'm Here" });
     const [a, b] = applyMetadata(movies, current.movies);
-    assert.deepEqual(a, { id: 'a', relativePath: 't7/A/a.mp4', title: 'Clean A', artists: [], categories: ['Office'], releaseDate: '2021-02-03', studio: 'MissaX' });
+    assert.deepEqual(a, { id: 'a', relativePath: 't7/A/a.mp4', title: 'Clean A', artists: [], categories: ['Office'], releaseDate: '2021-02-03', studio: 'MissaX', series: 'The Cure', part: 2 });
     assert.equal(b, movies[1]);
 
     await writeFile(path, '{ broken');

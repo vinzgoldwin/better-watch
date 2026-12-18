@@ -18,6 +18,7 @@ struct Movie: Codable, Identifiable, Hashable {
     var artists: [String]?
     var thumbnail: String?
     var hasEnglishSub: Bool?
+    var nextPart: String?
     var displayTitle: String { title.replacingOccurrences(of: #"\s*\[HD\]\s*$"#, with: "", options: .regularExpression) }
     var minutes: String { guard let duration else { return "" }; return "\(max(1, Int(duration / 60)))m" }
     var year: String { String((releaseDate ?? "").prefix(4)) }
@@ -243,6 +244,9 @@ struct ResumePosition: Codable, Equatable {
 }
 
 // Input is the current filtered view. A reroll repeats only when it is the sole match.
+extension Array where Element == Movie {
+    func nextPart(of movie: Movie) -> Movie? { movie.nextPart.flatMap { id in first { $0.id == id } } }
+}
 func pickMovie(_ movies: [Movie], marks: [String: Mark], excluding id: String? = nil) -> Movie? {
     let candidates = movies.filter { marks[$0.id]?.watched != true }
     let alternatives = candidates.filter { $0.id != id }

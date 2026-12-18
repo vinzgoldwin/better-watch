@@ -25,6 +25,7 @@ import { contentId } from './src/lib/content-id.js';
 import { CatalogMetadata, applyMetadata } from './src/lib/catalog-metadata.js';
 import { ArtistPhotos } from './src/lib/artist-photos.js';
 import { Posters, applyPosters } from './src/lib/posters.js';
+import { applySeries } from './src/lib/series.js';
 import {
   ENGLISH_SUB_COLLECTIONS,
   isEnglishSubtitleFile,
@@ -125,7 +126,7 @@ function getCachedLibrary(metadata, photos, posterIds) {
   }
   const raw = Buffer.from(JSON.stringify({
     ...library,
-    movies: applyPosters(applyMetadata(library.movies, metadata.movies), posterIds),
+    movies: applyPosters(applySeries(applyMetadata(library.movies, metadata.movies)), posterIds),
     folderTitles: metadata.folders,
     artistPhotos: photos
   }));

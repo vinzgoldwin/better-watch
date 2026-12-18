@@ -115,6 +115,10 @@ import SwiftUI
         else { playing = NativePlayback(movie: movie) }
     }
     func previewDismissed() { if let movie = requestedPlayback { requestedPlayback = nil; playing = NativePlayback(movie: movie) } }
+    func playNextPart() {
+        guard let current = playing, let next = movies.nextPart(of: current.movie) else { return }
+        current.close(); playing = NativePlayback(movie: next)
+    }
     func closePlayback() { playing?.close(); playing = nil; if query.list == .continuing { filter() } }
     func background() { playing?.pause(); Task { await SharedLibrary.shared.flush() }; SharedLibrary.shared.disconnect() }
 }

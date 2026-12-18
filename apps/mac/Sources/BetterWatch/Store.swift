@@ -253,6 +253,10 @@ import UniformTypeIdentifiers
         playbacks.remove(at: index)
         if playback === item { selectPlayback(playbacks.isEmpty ? nil : playbacks[min(index, playbacks.count - 1)]) }
     }
+    func playNextPart(after item: Playback) {
+        guard let next = movies.nextPart(of: item.movie) else { return }
+        closePlayback(item); play(next)
+    }
     func closeCurrentPlayback() { if let playback { closePlayback(playback) } }
     func closeOtherPlaybacks() { guard playback != nil else { return }; for item in playbacks where item !== playback { closePlayback(item) } }
     func closeAllPlayback() {

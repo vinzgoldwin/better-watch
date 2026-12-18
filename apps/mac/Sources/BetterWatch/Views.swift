@@ -54,7 +54,7 @@ struct RootView: View {
                 .accessibilityHidden(store.playback != nil)
                 // Keep the surfaces mounted: changing a tab must not destroy its engine or buffers.
                 ForEach(store.playbacks) { playback in
-                    FilmPlayer(playback:playback,close:store.showLibrary,closeTab:{ store.closePlayback(playback) },retry:{ store.closePlayback(playback); store.play(playback.movie) })
+                    FilmPlayer(playback:playback,close:store.showLibrary,closeTab:{ store.closePlayback(playback) },retry:{ store.closePlayback(playback); store.play(playback.movie) },next:store.movies.nextPart(of:playback.movie),playNext:{ store.playNextPart(after:playback) })
                         .opacity(store.playback === playback ? 1 : 0)
                         .allowsHitTesting(store.playback === playback)
                         .accessibilityHidden(store.playback !== playback)
@@ -685,6 +685,9 @@ struct QuickLook: View {
                 Text(description).font(.system(size: 13)).lineSpacing(4).foregroundStyle(.primary.opacity(0.88)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 16, verticalSpacing: 8) {
+                if let next = store.movies.nextPart(of: movie) {
+                    GridRow { label("Next part"); LinkButton(title: next.displayTitle, help: "Show \(next.displayTitle)") { store.open(next) } }
+                }
                 if let cast = movie.artists, !cast.isEmpty {
                     GridRow {
                         label("Artists")
