@@ -52,8 +52,8 @@ trap 'rm -f "$TASK_RULE"' EXIT
 printf '%s\n' 'kevin ALL=(root) NOPASSWD: /usr/local/sbin/better-watch-drive mount, /usr/local/sbin/better-watch-drive wake' > "$TASK_RULE"
 /usr/bin/visudo -cf "$TASK_RULE"
 /usr/bin/install -o root -g root -m 0440 "$TASK_RULE" /etc/sudoers.d/better-watch-mount
-for unit in 'Volumes-Ultra\x20Touch.mount' 'Volumes-Ultra\x20Touch.automount'; do
-    /usr/bin/install -o root -g root -m 0644 "$ROOT/scripts/remote/$unit" "/etc/systemd/system/$unit"
+for kind in mount automount; do
+    /usr/bin/install -o root -g root -m 0644 "$ROOT/scripts/remote/ultra-touch.$kind" "/etc/systemd/system/Volumes-Ultra\x20Touch.$kind"
 done
 /usr/bin/systemctl daemon-reload
 if ! /usr/bin/systemctl is-active --quiet 'Volumes-Ultra\x20Touch.automount'; then
