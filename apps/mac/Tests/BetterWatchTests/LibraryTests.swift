@@ -59,4 +59,47 @@ final class LibraryTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(start),1.0)
         print("10,000-film filter/sort: \(Int(Date().timeIntervalSince(start)*1000)) ms")
     }
+    func testCinemaStageFacetsSortingAndLeadArtists() {
+        let shortClip = Movie(id: "s", title: "Clip", folder: "Solo", topFolder: "Solo", relativePath: "Solo/c.mp4", size: 50, duration: 540, height: 1080, releaseDate: "2024-01-01", studio: "StudioA", categories: ["Drama", "Action"], artists: ["Lead One", "Co Star"], hasEnglishSub: false, nextPart: "m")
+        let scene = Movie(id: "m", title: "Scene", folder: "Studio", topFolder: "Studio", relativePath: "Studio/m.mp4", size: 100, duration: 2400, height: 1080, releaseDate: "2025-02-01", studio: "StudioB", categories: ["Drama"], artists: ["Lead One", "Co Star"], hasEnglishSub: true)
+        let feature = Movie(id: "f", title: "Feature", folder: "Studio", topFolder: "Studio", relativePath: "Studio/f.mp4", size: 300, duration: 7200, height: 1080, releaseDate: "2023-05-01", studio: "StudioB", categories: ["Drama", "Action"], artists: ["Lead Two", "Co Star"], hasEnglishSub: true)
+        let catalog = [shortClip, scene, feature]
+
+        let andQuery = FilmQuery(categories: ["drama", "action"], matchAllCategories: true)
+        XCTAssertEqual(andQuery.apply(catalog, marks: [:]).map(\.id), ["s", "f"])
+
+        XCTAssertEqual(FilmQuery(studio: "studiob").apply(catalog, marks: [:]).map(\.id), ["f", "m"])
+        XCTAssertEqual(FilmQuery(duration: .short).apply(catalog, marks: [:]).map(\.id), ["s"])
+        XCTAssertEqual(FilmQuery(duration: .medium).apply(catalog, marks: [:]).map(\.id), ["m"])
+        XCTAssertEqual(FilmQuery(duration: .feature).apply(catalog, marks: [:]).map(\.id), ["f"])
+        XCTAssertEqual(FilmQuery(onlySubtitled: true).apply(catalog, marks: [:]).map(\.id), ["f", "m"])
+        XCTAssertEqual(FilmQuery(onlySeries: true).apply(catalog, marks: [:]).map(\.id), ["s", "m"])
+
+        XCTAssertEqual(FilmQuery(sort: .duration, sortReversed: true).apply(catalog, marks: [:]).map(\.id), ["s", "m", "f"])
+        let shuffled1 = FilmQuery(sort: .shuffle, shuffleSeed: 42).apply(catalog, marks: [:]).map(\.id)
+        let shuffled2 = FilmQuery(sort: .shuffle, shuffleSeed: 42).apply(catalog, marks: [:]).map(\.id)
+        XCTAssertEqual(shuffled1, shuffled2)
+        XCTAssertEqual(Set(shuffled1), Set(["s", "m", "f"]))
+
+        let index = ArtistIndex(catalog)
+        XCTAssertTrue(index.isLead("Lead One"))
+        XCTAssertFalse(index.isLead("Co Star"))
+        XCTAssertEqual(index.visible("", filter: .lead, sort: .films, favorites: [:]), ["Lead One"])
+        XCTAssertEqual(index.visible("", filter: .all, sort: .films, favorites: [:]), ["Co Star", "Lead One"])
+        XCTAssertEqual(index.visible("", filter: .favorites, sort: .favorites, favorites: ["Lead Two": true]), ["Lead Two"])
+    }
+    func testSeriesListRelatedAndPlaylists() {
+        let p1 = Movie(id: "p1", title: "Saga, Part 1", folder: "F", topFolder: "F", relativePath: "F/p1.mp4", size: 100, releaseDate: "2024-01-01", studio: "Alpha", categories: ["Drama", "Office"], artists: ["Jane Doe"], nextPart: "p2", seriesParts: ["p1", "p2"])
+        let p2 = Movie(id: "p2", title: "Saga, Part 2", folder: "F", topFolder: "F", relativePath: "F/p2.mp4", size: 100, releaseDate: "2024-01-02", studio: "Alpha", categories: ["Drama", "Office"], artists: ["Jane Doe"], prevPart: "p1", seriesParts: ["p1", "p2"])
+        let rel = Movie(id: "rel", title: "Another Night", folder: "F", topFolder: "F", relativePath: "F/rel.mp4", size: 100, releaseDate: "2024-02-01", studio: "Alpha", categories: ["Drama"], artists: ["Jane Doe"])
+        let unrelated = Movie(id: "unr", title: "Other", folder: "G", topFolder: "G", relativePath: "G/u.mp4", size: 100, studio: "Beta", categories: ["SciFi"], artists: ["Someone Else"])
+        let catalog = [p2, p1, rel, unrelated]
+
+        XCTAssertEqual(catalog.seriesList(of: p2).map(\.id), ["p1", "p2"])
+        XCTAssertEqual(catalog.prevPart(of: p2)?.id, "p1")
+        XCTAssertEqual(catalog.related(to: p1).map(\.id), ["rel"])
+
+        let playlists = ["pl-1": PlaylistRecord(name: "Weekend", items: ["p2", "unr"])]
+        XCTAssertEqual(FilmQuery(playlistID: "pl-1").apply(catalog, marks: [:], playlists: playlists).map(\.id), ["unr", "p2"])
+    }
 }

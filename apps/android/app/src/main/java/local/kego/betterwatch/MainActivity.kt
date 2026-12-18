@@ -119,63 +119,172 @@ private fun SavedList.icon(selected: Boolean): ImageVector = when (this) {
 
 @Composable
 private fun Sidebar(model: LibraryModel, settings: () -> Unit, close: () -> Unit) {
-    val folders = remember(model.movies) { model.movies.groupingBy { it.topFolder }.eachCount().toSortedMap() }
+    val folderCounts = remember(model.movies) { model.movies.groupingBy { it.topFolder }.eachCount() }
+    val folders = remember(folderCounts, model.folderSort) {
+        val natural = naturalOrder()
+        folderCounts.entries.sortedWith(
+            if (model.folderSort == FolderSort.COUNT) compareByDescending<Map.Entry<String, Int>> { it.value }.then(compareBy(natural) { it.key })
+            else compareBy(natural) { it.key }
+        )
+    }
     val running = model.movies.isNotEmpty()
+    val favorites = model.favoriteArtists
+    val playlists = model.sortedPlaylists
     var tools by remember { mutableStateOf(false) }
+    var newPlaylist by remember { mutableStateOf(false) }
+    var playlistMenu by remember { mutableStateOf<Playlist?>(null) }
+    var renameTarget by remember { mutableStateOf<Playlist?>(null) }
     Column(Modifier.fillMaxSize().background(SidebarInk)) {
-        LazyColumn(Modifier.weight(1f).alpha(if (running) 1f else 0.6f), contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 14.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            items(SavedList.entries) { list ->
-                val selected = model.list == list && model.folder.isEmpty() && model.artist.isEmpty() && !model.artistsVisible
-                SidebarRow(list.label, list.icon(selected), selected, Modifier.testTag("nav-${list.name}")) { model.choose(list); close() }
+        LazyColumn(Modifier.weight(1f).alpha(if (running) 1f else 0.6f), contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 14.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            items(listOf(SavedList.ALL, SavedList.CONTINUING)) { list ->
+                val selected = model.list == list && model.playlistID.isEmpty() && model.folder.isEmpty() && model.artist.isEmpty() && !model.artistsVisible
+                val count = model.listCount(list).takeIf { it > 0 }
+                SidebarRow(list.label, list.icon(selected), selected, Modifier.testTag("nav-${list.name}"), count = count, accentCount = list == SavedList.CONTINUING && count != null) { model.choose(list); close() }
             }
             item {
                 val selected = model.artistsVisible || model.artist.isNotEmpty()
-                SidebarRow("Artists", if (selected) Icons.Filled.People else Icons.Outlined.People, selected) { model.artistsVisible = true; close() }
+                SidebarRow("Artists", if (selected) Icons.Filled.People else Icons.Outlined.People, selected, count = model.leadArtistCount.takeIf { it > 0 }) { model.artistsVisible = true; close() }
             }
-            if (folders.isNotEmpty()) item { Text("Folders", Modifier.padding(start = 10.dp, top = 18.dp, bottom = 6.dp), color = Secondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
-            items(folders.entries.toList(), key = { it.key }) { entry ->
-                val selected = model.folder == entry.key && model.artist.isEmpty() && !model.artistsVisible
-                SidebarRow(entry.key, if (selected) Icons.Filled.Folder else Icons.Outlined.Folder, selected, count = entry.value) { model.chooseFolder(entry.key); close() }
+            item { SidebarSectionHeader("Lists", Modifier.padding(top = 14.dp)) }
+            items(listOf(SavedList.FAVORITE, SavedList.LATER, SavedList.UNWATCHED, SavedList.WATCHED)) { list ->
+                val selected = model.list == list && model.playlistID.isEmpty() && model.folder.isEmpty() && model.artist.isEmpty() && !model.artistsVisible
+                SidebarRow(list.label, list.icon(selected), selected, Modifier.testTag("nav-${list.name}"), count = model.listCount(list).takeIf { it > 0 }) { model.choose(list); close() }
+            }
+            item {
+                Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    SidebarSectionHeader("Playlists", Modifier.weight(1f))
+                    Box(Modifier.size(24.dp).clip(RoundedCornerShape(5.dp)).clickable { newPlaylist = true }, contentAlignment = Alignment.Center) {
+                        Icon(Icons.Outlined.Add, "New playlist", Modifier.size(16.dp), tint = Secondary)
+                    }
+                }
+            }
+            items(playlists, key = { "pl:${it.id}" }) { playlist ->
+                val selected = model.playlistID == playlist.id && !model.artistsVisible
+                Box {
+                    SidebarRow(playlist.name, Icons.Outlined.QueueMusic, selected, count = model.playlistCount(playlist.id).takeIf { it > 0 }, onLongClick = { playlistMenu = playlist }) { model.choosePlaylist(playlist.id); close() }
+                    DropdownMenu(playlistMenu?.id == playlist.id, { playlistMenu = null }, containerColor = Raised) {
+                        DropdownMenuItem(text = { Text("Rename") }, onClick = { renameTarget = playlist; playlistMenu = null })
+                        DropdownMenuItem(text = { Text("Delete") }, onClick = { model.deletePlaylist(playlist.id); playlistMenu = null })
+                    }
+                }
+            }
+            if (favorites.isNotEmpty()) {
+                item { SidebarSectionHeader("Favorite Artists", Modifier.padding(top = 14.dp)) }
+                item {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        favorites.forEach { name ->
+                            val active = !model.artistsVisible && model.artist == name
+                            ArtistPortrait(model, name, Modifier.size(36.dp).clip(CircleShape)
+                                .border(if (active) 2.dp else 1.dp, if (active) Accent else Color.White.copy(alpha = 0.14f), CircleShape)
+                                .clickable { model.chooseArtist(name); close() }, 13.sp)
+                        }
+                    }
+                }
+            }
+            if (folders.isNotEmpty()) {
+                item {
+                    Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        SidebarSectionHeader("Collections", Modifier.weight(1f))
+                        Row(Modifier.clip(RoundedCornerShape(5.dp)).clickable { model.toggleFolderSort() }.padding(horizontal = 6.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.SwapVert, null, Modifier.size(12.dp), tint = Secondary)
+                            Spacer(Modifier.width(3.dp))
+                            Text(if (model.folderSort == FolderSort.COUNT) "Count" else "A–Z", color = Secondary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+                items(folders, key = { it.key }) { entry ->
+                    val selected = model.folder == entry.key && model.artist.isEmpty() && !model.artistsVisible
+                    SidebarCollectionRow(model, entry.key, entry.value, model.folderPreviews[entry.key], selected) { model.chooseFolder(entry.key); close() }
+                }
             }
         }
-        model.storage?.takeIf { running }?.let { StorageMeter(it, Modifier.padding(horizontal = 20.dp).padding(top = 12.dp)) }
-        if (model.syncPaused && running) Row(Modifier.padding(horizontal = 20.dp).padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Outlined.Sync, null, Modifier.size(14.dp), tint = Secondary); Spacer(Modifier.width(6.dp)); Text("Sync paused", color = Secondary, fontSize = 12.sp)
-        }
-        Box(Modifier.padding(horizontal = 10.dp, vertical = 12.dp)) {
-            Row(Modifier.clip(RoundedCornerShape(7.dp)).clickable { tools = true }.padding(horizontal = 10.dp).height(40.dp).testTag("tools"), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Outlined.Settings, null, Modifier.size(17.dp), tint = Secondary); Spacer(Modifier.width(6.dp))
-                Text("Tools", color = Secondary, fontSize = 14.sp); Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(16.dp), tint = Secondary)
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 10.dp).fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color.White.copy(alpha = 0.03f)).padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            model.storage?.takeIf { running }?.let { StorageMeter(it) }
+            if (model.syncPaused && running) Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.Sync, null, Modifier.size(14.dp), tint = Secondary); Spacer(Modifier.width(6.dp)); Text("Sync paused", color = Secondary, fontSize = 12.sp)
             }
-            DropdownMenu(tools, { tools = false }, containerColor = Raised) {
-                DropdownMenuItem(text = { Text("Reconnect") }, onClick = { tools = false; model.connect(); close() })
-                DropdownMenuItem(text = { Text("Server") }, onClick = { tools = false; settings() })
+            Box {
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(7.dp)).background(Color.White.copy(alpha = 0.04f)).clickable { tools = true }.padding(horizontal = 10.dp).height(34.dp).testTag("tools"), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.Settings, null, Modifier.size(15.dp), tint = Secondary); Spacer(Modifier.width(8.dp))
+                    Text("Tools", Modifier.weight(1f), color = Secondary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Icon(Icons.Outlined.UnfoldMore, null, Modifier.size(14.dp), tint = Secondary)
+                }
+                DropdownMenu(tools, { tools = false }, containerColor = Raised) {
+                    DropdownMenuItem(text = { Text("Reconnect") }, onClick = { tools = false; model.connect(); close() })
+                    DropdownMenuItem(text = { Text("Server") }, onClick = { tools = false; settings() })
+                }
             }
         }
     }
+    if (newPlaylist) PlaylistNameDialog("New Playlist", "", { newPlaylist = false }) { model.createPlaylist(it); newPlaylist = false }
+    renameTarget?.let { target -> PlaylistNameDialog("Rename Playlist", target.name, { renameTarget = null }) { model.renamePlaylist(target.id, it); renameTarget = null } }
+}
+
+@Composable
+private fun PlaylistNameDialog(title: String, initial: String, close: () -> Unit, confirm: (String) -> Unit) {
+    var name by remember(initial) { mutableStateOf(initial) }
+    AlertDialog(onDismissRequest = close, containerColor = Raised, title = { Text(title) },
+        text = { OutlinedTextField(name, { name = it }, label = { Text("Playlist name") }, singleLine = true) },
+        confirmButton = { TextButton(onClick = { if (name.isNotBlank()) confirm(name) }) { Text("Save") } },
+        dismissButton = { TextButton(onClick = close) { Text("Cancel", color = Color.White) } })
+}
+
+@Composable
+private fun SidebarSectionHeader(title: String, modifier: Modifier = Modifier) {
+    Text(title.uppercase(), modifier.padding(start = 10.dp, bottom = 4.dp), color = Secondary.copy(alpha = 0.78f), fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.6.sp)
 }
 
 @Composable
 private fun StorageMeter(storage: DriveStorage, modifier: Modifier = Modifier) {
     val context = LocalContext.current
+    val warning = storage.used >= 0.85f
     Column(modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Outlined.Storage, null, Modifier.size(14.dp), tint = Secondary); Spacer(Modifier.width(6.dp))
-            Text(storage.label(context), color = Secondary, fontSize = 12.sp, maxLines = 1, style = TextStyle(fontFeatureSettings = "tnum"))
+            Icon(Icons.Outlined.Storage, null, Modifier.size(13.dp), tint = Secondary); Spacer(Modifier.width(6.dp))
+            Text(storage.freeLabel(context), Modifier.weight(1f), color = Color.White.copy(alpha = 0.82f), fontSize = 11.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, style = TextStyle(fontFeatureSettings = "tnum"))
+            Text("${(storage.used * 100).toInt()}%", color = if (warning) Accent else Secondary, fontSize = 11.sp, style = TextStyle(fontFeatureSettings = "tnum"))
         }
-        Box(Modifier.padding(top = 7.dp).fillMaxWidth().height(4.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.1f))) {
-            Box(Modifier.fillMaxWidth(storage.used).fillMaxHeight().clip(CircleShape).background(Color.White.copy(alpha = 0.45f)))
+        Box(Modifier.padding(top = 6.dp).fillMaxWidth().height(4.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.08f))) {
+            Box(Modifier.fillMaxWidth(storage.used.coerceAtLeast(0.02f)).fillMaxHeight().clip(CircleShape).background(if (warning) Accent else Color.White.copy(alpha = 0.5f)))
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SidebarRow(title: String, icon: ImageVector, selected: Boolean, modifier: Modifier = Modifier, count: Int? = null, accentCount: Boolean = false, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
+    Box(modifier.fillMaxWidth().height(38.dp).clip(RoundedCornerShape(7.dp)).background(if (selected) Accent.copy(alpha = 0.14f) else Color.Transparent)
+        .combinedClickable(onClick = onClick, onLongClick = onLongClick).semantics { this.selected = selected }) {
+        if (selected) Box(Modifier.align(Alignment.CenterStart).padding(start = 2.dp).size(3.dp, 18.dp).clip(CircleShape).background(Accent))
+        Row(Modifier.fillMaxSize().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, Modifier.size(18.dp), tint = if (selected) Accent else Secondary); Spacer(Modifier.width(10.dp))
+            Text(title, Modifier.weight(1f), color = if (selected) Accent else Color.White.copy(alpha = 0.92f), fontSize = 13.5.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            count?.let {
+                val badge = accentCount && !selected
+                Text("$it", Modifier.then(if (badge) Modifier.clip(CircleShape).background(Accent.copy(alpha = 0.16f)).padding(horizontal = 6.dp, vertical = 1.dp) else Modifier),
+                    color = if (selected || accentCount) Accent else Secondary.copy(alpha = 0.85f), fontSize = 11.5.sp, fontWeight = if (selected || accentCount) FontWeight.SemiBold else FontWeight.Normal, style = TextStyle(fontFeatureSettings = "tnum"))
+            }
         }
     }
 }
 
 @Composable
-private fun SidebarRow(title: String, icon: ImageVector, selected: Boolean, modifier: Modifier = Modifier, count: Int? = null, onClick: () -> Unit) {
-    Row(modifier.fillMaxWidth().height(42.dp).clip(RoundedCornerShape(7.dp)).background(if (selected) Accent.copy(alpha = 0.15f) else Color.Transparent)
-        .clickable(onClick = onClick).semantics { this.selected = selected }.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, null, Modifier.size(19.dp), tint = if (selected) Accent else Secondary); Spacer(Modifier.width(12.dp))
-        Text(title, Modifier.weight(1f), color = if (selected) Accent else Color.White, fontSize = 14.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        count?.let { Text("$it", color = Secondary, fontSize = 12.sp, style = TextStyle(fontFeatureSettings = "tnum")) }
+private fun SidebarCollectionRow(model: LibraryModel, title: String, count: Int, preview: FolderPreview?, selected: Boolean, onClick: () -> Unit) {
+    val badge = preview ?: FolderPreview(folderMonogram(title), 215f, true, false)
+    val bg = if (selected) Accent.copy(alpha = 0.24f) else if (badge.muted) Color.White.copy(alpha = 0.08f) else Color.hsv(badge.hue, 0.55f, 0.72f, 0.2f)
+    val fg = if (selected) Accent else if (badge.muted) Color.White.copy(alpha = 0.65f) else Color.hsv(badge.hue, 0.42f, 0.9f)
+    val shape = if (badge.solo) CircleShape else RoundedCornerShape(5.dp)
+    Box(Modifier.fillMaxWidth().height(38.dp).clip(RoundedCornerShape(7.dp)).background(if (selected) Accent.copy(alpha = 0.14f) else Color.Transparent)
+        .clickable(onClick = onClick).semantics { this.selected = selected }) {
+        if (selected) Box(Modifier.align(Alignment.CenterStart).padding(start = 2.dp).size(3.dp, 18.dp).clip(CircleShape).background(Accent))
+        Row(Modifier.fillMaxSize().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(22.dp).clip(shape).background(bg), contentAlignment = Alignment.Center) {
+                Text(badge.monogram, color = fg, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp)
+            }
+            Spacer(Modifier.width(10.dp))
+            Text(title, Modifier.weight(1f), color = if (selected) Accent else Color.White.copy(alpha = 0.92f), fontSize = 13.5.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("$count", color = if (selected) Accent else Secondary.copy(alpha = 0.85f), fontSize = 11.5.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, style = TextStyle(fontFeatureSettings = "tnum"))
+        }
     }
 }
 
@@ -184,15 +293,17 @@ private fun Library(model: LibraryModel, results: LibraryResults, modifier: Modi
     val folder = model.folder; val artist = model.artist
     val filtered = results.movies
     var categoryMenu by remember { mutableStateOf(false) }; var sortMenu by remember { mutableStateOf(false) }; var folderPicker by remember { mutableStateOf(false) }
+    var studioPicker by remember { mutableStateOf(false) }; var artistPicker by remember { mutableStateOf(false) }; var moreFilters by remember { mutableStateOf(false) }
+    var artistSortMenu by remember { mutableStateOf(false) }
     val artistGrid = rememberLazyGridState()
     val viewingArtist = !model.artistsVisible && artist.isNotEmpty()
-    val artists = model.artists.visible(model.artistSearch)
+    val artists = model.artists.visible(model.artistSearch, model.artistFilter, model.artistSort, model.artistMarks)
     BackHandler(viewingArtist) { model.backToArtists() }
     LaunchedEffect(model.artistsVisible) {
         val index = artists.indexOf(model.lastArtist)
         if (model.artistsVisible && index >= 0 && artistGrid.layoutInfo.visibleItemsInfo.none { it.index == index }) artistGrid.scrollToItem(index)
     }
-    val title = if (model.artistsVisible) (if (folder.isEmpty()) "Artists" else "Artists in $folder") else artist.ifEmpty { folder.ifEmpty { model.list.label } }
+    val title = if (model.artistsVisible) (if (folder.isEmpty()) "Artists" else "Artists in $folder") else if (model.playlistID.isNotEmpty()) (model.playlists[model.playlistID]?.name ?: "Playlist") else artist.ifEmpty { folder.ifEmpty { model.list.label } }
     val count = if (model.artistsVisible) artists.size.takeIf { it > 0 }?.let { "$it ${if (it == 1) "artist" else "artists"}" }
         else filtered.size.takeIf { it > 0 && results.ready }?.let { "$it ${if (it == 1) "film" else "films"}" }
     Column(modifier.background(Ink)) {
@@ -200,63 +311,171 @@ private fun Library(model: LibraryModel, results: LibraryResults, modifier: Modi
             if (viewingArtist) IconButton(onClick = { model.backToArtists() }, modifier = Modifier.testTag("back-to-artists")) { Icon(Icons.Outlined.ChevronLeft, "Back to Artists") }
             else if (menu != null) IconButton(onClick = menu) { Icon(Icons.Outlined.Menu, "Library menu") }
             else Spacer(Modifier.width(10.dp))
-            if (viewingArtist) ArtistPortrait(model, artist, Modifier.padding(end = 10.dp).size(34.dp).clip(CircleShape), 13.sp)
             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                 Text(title, Modifier.weight(1f, fill = false), fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 count?.let { Text(it, Modifier.padding(start = 10.dp, end = 6.dp), color = Secondary, fontSize = 13.sp, maxLines = 1, style = TextStyle(fontFeatureSettings = "tnum")) }
             }
             if (!model.artistsVisible) {
+                IconButton(onClick = { model.setDensity(model.density.next()) }, modifier = Modifier.testTag("density-toggle")) {
+                    Icon(when (model.density) { GridDensity.LARGE -> Icons.Outlined.ViewAgenda; GridDensity.CINEMA -> Icons.Outlined.GridView; GridDensity.COMPACT -> Icons.Outlined.Apps }, "Cover size: ${model.density.label}", tint = Secondary)
+                }
+                IconButton(onClick = { model.shuffleGrid() }, modifier = Modifier.testTag("shuffle-grid")) {
+                    Icon(Icons.Outlined.Casino, "Shuffle grid", tint = if (model.sort == Sort.SHUFFLE) Accent else Secondary)
+                }
                 val enabled = results.ready && filtered.any { model.marks[it.id]?.watched != true }
                 QuietButton({ model.pick(filtered) }, Modifier.testTag("pick-film"), enabled = enabled) {
-                    Icon(Icons.Outlined.Shuffle, null, Modifier.size(17.dp)); Spacer(Modifier.width(6.dp)); Text("Pick for Me", fontSize = 13.sp)
+                    Icon(Icons.Outlined.Shuffle, null, Modifier.size(17.dp)); Spacer(Modifier.width(6.dp)); Text("Pick", fontSize = 13.sp)
                 }
             }
         }
+        if (viewingArtist) ArtistSpotlight(model, artist)
         SearchField(if (model.artistsVisible) model.artistSearch else model.search, { if (model.artistsVisible) model.artistSearch = it else model.search = it },
-            when { model.artistsVisible -> "Search artists"; viewingArtist -> "Search films by $artist"; else -> "Search films, artists, categories" },
+            when { model.artistsVisible -> "Search artists"; viewingArtist -> "Search films by $artist"; else -> "Search films, artists, studios" },
             Modifier.padding(horizontal = 16.dp).fillMaxWidth().testTag("film-search"))
         if (model.artistsVisible) {
-            if (model.artistsVisible && folder.isNotEmpty()) Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                FilterChip(folder, active = true, clear = true, icon = Icons.Filled.Folder) { model.folder = ""; model.subfolder = "" }
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                ArtistFilter.entries.forEach { tab ->
+                    FilterChip(tab.label, active = model.artistFilter == tab) { model.artistFilter = tab }
+                }
+                Box {
+                    FilterChip(model.artistSort.label, menu = true, icon = Icons.Outlined.SwapVert) { artistSortMenu = true }
+                    DropdownMenu(artistSortMenu, { artistSortMenu = false }, containerColor = Raised) {
+                        ArtistSort.entries.forEach { value ->
+                            val on = model.artistSort == value
+                            DropdownMenuItem(text = { Text(value.label, color = if (on) Accent else Color.White) }, leadingIcon = { Icon(Icons.Outlined.Check, null, Modifier.alpha(if (on) 1f else 0f), tint = Accent) }, onClick = { model.artistSort = value; artistSortMenu = false })
+                        }
+                    }
+                }
+                if (folder.isNotEmpty()) FilterChip(folder, active = true, clear = true, icon = Icons.Filled.Folder) { model.folder = ""; model.subfolder = "" }
             }
-            if (artists.isEmpty()) EmptyState(if (model.artistSearch.isEmpty()) "No artists yet" else "No matching artists", if (model.artistSearch.isEmpty()) Icons.Outlined.People else Icons.Outlined.Search, if (model.artistSearch.isEmpty()) null else "Clear Search") { model.artistSearch = "" }
-            else LazyVerticalGrid(GridCells.Adaptive(104.dp), Modifier.fillMaxSize(), state = artistGrid, contentPadding = PaddingValues(16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+            if (artists.isEmpty()) EmptyState(
+                if (model.artistSearch.isEmpty()) (if (model.artistFilter == ArtistFilter.FAVORITES) "No favorite artists yet" else "No artists yet") else "No matching artists",
+                if (model.artistSearch.isEmpty()) (if (model.artistFilter == ArtistFilter.FAVORITES) Icons.Outlined.FavoriteBorder else Icons.Outlined.People) else Icons.Outlined.Search,
+                if (model.artistSearch.isNotEmpty()) "Clear Search" else if (model.artistFilter == ArtistFilter.FAVORITES) "Show Lead" else null
+            ) { if (model.artistSearch.isNotEmpty()) model.artistSearch = "" else model.artistFilter = ArtistFilter.LEAD }
+            else LazyVerticalGrid(GridCells.Adaptive(112.dp), Modifier.fillMaxSize(), state = artistGrid, contentPadding = PaddingValues(16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
                 items(artists, key = { it }) { name ->
                     val films = model.artists.counts[name] ?: 0
+                    val fav = model.artistMarks[name] == true
                     Column(Modifier.clip(RoundedCornerShape(8.dp)).clickable { model.chooseArtist(name) }.testTag("artist-$name")) {
-                        ArtistPortrait(model, name, Modifier.fillMaxWidth().aspectRatio(1f).clip(CircleShape).border(1.dp, Color.White.copy(alpha = 0.06f), CircleShape))
+                        Box {
+                            ArtistPortrait(model, name, Modifier.fillMaxWidth().aspectRatio(1f).clip(CircleShape).border(1.dp, Color.White.copy(alpha = 0.06f), CircleShape))
+                            Box(Modifier.align(Alignment.TopEnd).size(30.dp).clip(CircleShape).background(Plate).clickable { model.toggleArtistFavorite(name) }, contentAlignment = Alignment.Center) {
+                                Icon(if (fav) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder, "Favorite $name", Modifier.size(15.dp), tint = if (fav) Accent else Color.White)
+                            }
+                        }
                         Text(name, Modifier.padding(top = 8.dp), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(if (films == 1) "1 film" else "$films films", color = Secondary, fontSize = 12.sp, style = TextStyle(fontFeatureSettings = "tnum"))
                     }
                 }
             }
         } else {
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            val extraCount = (if (model.duration != DurationFilter.ANY) 1 else 0) + (if (model.onlySubtitled) 1 else 0) + (if (model.onlySeries) 1 else 0)
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (folder.isNotEmpty()) {
                     val leaf = if (model.subfolder.isEmpty()) "" else folderLeaf(model.subfolder, model.folderTitles)
-                    FilterChip(leaf.ifEmpty { "All Subfolders" }, Modifier.testTag("subfolder-picker"), active = leaf.isNotEmpty(), menu = true) { folderPicker = true }
+                    FilterChip(leaf.ifEmpty { "Subfolders" }, Modifier.testTag("subfolder-picker"), active = leaf.isNotEmpty(), menu = true) { folderPicker = true }
                 }
-                val categories = if (model.category.isEmpty()) "" else categoryLabel(model.category, results.categories)
-                FilterChip(categories.ifEmpty { "All Categories" }, Modifier.testTag("category-picker"), active = categories.isNotEmpty(), menu = true) { categoryMenu = true }
+                if (!viewingArtist && results.scopeArtists.size > 1) {
+                    FilterChip("Actress", menu = true, icon = Icons.Outlined.People) { artistPicker = true }
+                }
+                if (results.studios.size > 1 || model.studio.isNotEmpty()) {
+                    FilterChip(model.studio.ifEmpty { "Studio" }, active = model.studio.isNotEmpty(), menu = true) { studioPicker = true }
+                }
+                FilterChip(if (extraCount > 0) "Filters ($extraCount)" else "Filters", active = extraCount > 0, menu = true, icon = Icons.Outlined.Tune) { moreFilters = true }
                 Box {
                     FilterChip(model.sort.label, Modifier.testTag("sort-picker"), menu = true, icon = Icons.Outlined.SwapVert) { sortMenu = true }
                     DropdownMenu(sortMenu, { sortMenu = false }, containerColor = Raised) {
                         Sort.entries.filter { filtered.any { m -> m.release.isNotEmpty() } || it !in listOf(Sort.RELEASE_NEW, Sort.RELEASE_OLD) || it == model.sort }.forEach { value ->
                             val on = model.sort == value
-                            DropdownMenuItem(text = { Text(value.label, color = if (on) Accent else Color.White) }, leadingIcon = { Icon(Icons.Outlined.Check, null, Modifier.alpha(if (on) 1f else 0f), tint = Accent) }, onClick = { model.sort = value; sortMenu = false })
+                            DropdownMenuItem(text = { Text(value.label, color = if (on) Accent else Color.White) }, leadingIcon = { Icon(Icons.Outlined.Check, null, Modifier.alpha(if (on) 1f else 0f), tint = Accent) }, onClick = {
+                                if (value == Sort.SHUFFLE) model.shuffleGrid() else { model.sort = value; model.sortReversed = false }
+                                sortMenu = false
+                            })
                         }
                     }
                 }
+                if (model.sort.reversible) {
+                    val up = (model.sort in listOf(Sort.NAME, Sort.FOLDER, Sort.RELEASE_OLD)) != model.sortReversed
+                    FilterChip("", active = model.sortReversed, icon = if (up) Icons.Outlined.ArrowUpward else Icons.Outlined.ArrowDownward) { model.toggleSortDirection() }
+                }
+                if (model.duration != DurationFilter.ANY) FilterChip(model.duration.label, active = true, clear = true) { model.duration = DurationFilter.ANY }
+                if (model.onlySubtitled) FilterChip("English CC", active = true, clear = true) { model.onlySubtitled = false }
+                if (model.onlySeries) FilterChip("Series", active = true, clear = true) { model.onlySeries = false }
                 if (model.listFiltered) FilterChip(model.list.label, active = true, clear = true, icon = model.list.icon(true)) { model.list = SavedList.ALL }
                 if (viewingArtist && folder.isNotEmpty()) FilterChip(folder, active = true, clear = true, icon = Icons.Filled.Folder) { model.folder = ""; model.subfolder = "" }
             }
+            val quickCats = remember(results.categories, model.category) {
+                results.categories.filter { it.key != "__uncategorized" || "__uncategorized" in model.category }.take(12)
+            }
+            val quickArtists = remember(results.scopeArtists, viewingArtist, model.artists) {
+                if (viewingArtist) emptyList() else results.scopeArtists.filter { model.artists.isLead(it.name) }.take(6)
+            }
+            if (results.categories.isNotEmpty() || quickArtists.isNotEmpty()) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp).padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val categories = if (model.category.isEmpty()) "" else categoryLabel(model.category, results.categories)
+                    FilterChip(categories.ifEmpty { "Categories" }, Modifier.testTag("category-picker"), active = categories.isNotEmpty(), menu = true) { categoryMenu = true }
+                    if (model.category.size >= 2) {
+                        FilterChip(if (model.matchAllCategories) "Match All" else "Match Any", active = true) { model.matchAllCategories = !model.matchAllCategories }
+                    }
+                    quickCats.forEach { option ->
+                        val on = option.key in model.category
+                        FilterChip("${option.name} ${option.count}", active = on) { model.toggleCategory(option.key) }
+                    }
+                    quickArtists.forEach { item ->
+                        val on = model.artist == item.name
+                        Row(Modifier.height(34.dp).clip(RoundedCornerShape(7.dp)).background(if (on) Accent.copy(alpha = 0.15f) else Color.White.copy(alpha = 0.06f))
+                            .clickable { model.setInlineArtist(item.name) }.padding(start = 6.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            ArtistPortrait(model, item.name, Modifier.size(20.dp).clip(CircleShape), 9.sp)
+                            Spacer(Modifier.width(6.dp))
+                            Text(item.name, color = if (on) Accent else Color.White, fontSize = 13.sp, maxLines = 1)
+                        }
+                    }
+                }
+            }
             if (categoryMenu) CategoryPicker(model, results.categories) { categoryMenu = false }
             if (folderPicker) FolderPicker(model, results.folderScope) { folderPicker = false }
+            if (studioPicker) StudioPicker(model, results.studios) { studioPicker = false }
+            if (artistPicker) InlineArtistPicker(model, results.scopeArtists) { artistPicker = false }
+            if (moreFilters) MoreFiltersDialog(model, results.subtitledCount, results.seriesCount) { moreFilters = false }
             BoxWithConstraints(Modifier.fillMaxSize()) {
-                val columns = maxOf(2, ((maxWidth - 32.dp) / 240.dp).toInt())
+                val columns = when (model.density) {
+                    GridDensity.LARGE -> if (maxWidth < 600.dp) 1 else maxOf(2, ((maxWidth - 32.dp) / 380.dp).toInt())
+                    GridDensity.CINEMA -> if (maxWidth < 600.dp) 2 else maxOf(2, ((maxWidth - 32.dp) / 290.dp).toInt())
+                    GridDensity.COMPACT -> if (maxWidth < 600.dp) 3 else maxOf(3, ((maxWidth - 32.dp) / 190.dp).toInt())
+                }
                 if ((model.loading && model.movies.isEmpty()) || (!results.ready && filtered.isEmpty())) PlaceholderGrid(columns)
                 else if (filtered.isEmpty()) EmptyState(model.emptyTitle, emptyIcon(model), model.clearLabel) { model.clearFilters() }
-                else key(folder, model.subfolder, model.list, model.sort, model.category, artist) { FilmGrid(model, filtered, columns) }
+                else key(folder, model.subfolder, model.playlistID, model.list, model.sort, model.sortReversed, model.shuffleSeed, model.category, model.matchAllCategories, artist, model.studio, model.duration, model.onlySubtitled, model.onlySeries, model.density) { FilmGrid(model, filtered, columns) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArtistSpotlight(model: LibraryModel, name: String) {
+    val fav = model.artistMarks[name] == true
+    val totalMin = ((model.artists.totalDuration[name] ?: 0.0) / 60).toInt()
+    val runtime = if (totalMin >= 60) "${totalMin / 60}h ${totalMin % 60}m" else if (totalMin > 0) "${totalMin}m" else ""
+    val studios = (model.artists.topStudios[name] ?: emptyList()).joinToString(", ")
+    val meta = listOf(runtime, studios).filter { it.isNotEmpty() }.joinToString(", ")
+    val cats = model.artists.topCategories[name] ?: emptyList()
+    Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 10.dp).fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color.White.copy(alpha = 0.05f)).padding(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            ArtistPortrait(model, name, Modifier.size(48.dp).clip(CircleShape), 18.sp)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(name, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (meta.isNotEmpty()) Text(meta, color = Secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            FilterChip(if (fav) "Favorited" else "Favorite", active = fav, icon = if (fav) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder) { model.toggleArtistFavorite(name) }
+        }
+        if (cats.isNotEmpty()) {
+            Row(Modifier.padding(top = 8.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                cats.forEach { cat ->
+                    val key = cat.lowercase()
+                    FilterChip(cat, active = key in model.category) { model.toggleCategory(key) }
+                }
             }
         }
     }
@@ -378,18 +597,85 @@ private fun CategoryPicker(model: LibraryModel, options: List<CategoryOption>, c
     var search by remember { mutableStateOf("") }
     PickerDialog(close) {
         SearchField(search, { search = it }, "Search categories", Modifier.fillMaxWidth().testTag("category-search"))
-        Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Categories", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+            FilterChip(if (model.matchAllCategories) "Match All" else "Match Any", active = model.category.size >= 2) { model.matchAllCategories = !model.matchAllCategories }
             FilterChip("Clear") { model.category = emptySet() }
         }
         val visible = options.filter { search.isBlank() || it.name.contains(search.trim(), true) }
         LazyColumn(Modifier.weight(1f).padding(top = 6.dp)) {
             items(visible, key = { it.key }) { option ->
                 val on = option.key in model.category
-                PickerRow(option.name, option.count, on, Modifier.testTag("category-${option.key}"), multiple = true) { model.category = if (on) model.category - option.key else model.category + option.key }
+                PickerRow(option.name, option.count, on, Modifier.testTag("category-${option.key}"), multiple = true) { model.toggleCategory(option.key) }
             }
         }
         if (visible.isEmpty()) Text(if (search.isBlank()) "No categories" else "No matching categories", Modifier.padding(8.dp), color = Secondary)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { TextButton(onClick = close) { Text("Done") } }
+    }
+}
+
+@Composable
+private fun StudioPicker(model: LibraryModel, options: List<StudioOption>, close: () -> Unit) {
+    var search by remember { mutableStateOf("") }
+    PickerDialog(close) {
+        SearchField(search, { search = it }, "Search studios", Modifier.fillMaxWidth())
+        Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Studios", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+            FilterChip("Clear") { model.studio = ""; close() }
+        }
+        val visible = options.filter { search.isBlank() || it.name.contains(search.trim(), true) }
+        LazyColumn(Modifier.weight(1f).padding(top = 6.dp)) {
+            items(visible, key = { it.name }) { option ->
+                val on = model.studio.equals(option.name, ignoreCase = true)
+                PickerRow(option.name, option.count, on) { model.studio = if (on) "" else option.name; close() }
+            }
+        }
+        if (visible.isEmpty()) Text("No matching studios", Modifier.padding(8.dp), color = Secondary)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { TextButton(onClick = close) { Text("Done") } }
+    }
+}
+
+@Composable
+private fun InlineArtistPicker(model: LibraryModel, options: List<ArtistOption>, close: () -> Unit) {
+    var search by remember { mutableStateOf("") }
+    PickerDialog(close) {
+        SearchField(search, { search = it }, "Search actresses", Modifier.fillMaxWidth())
+        Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Actresses", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+            FilterChip("Clear") { model.artist = ""; close() }
+        }
+        val visible = options.filter { search.isBlank() || it.name.contains(search.trim(), true) }
+        LazyColumn(Modifier.weight(1f).padding(top = 6.dp)) {
+            items(visible, key = { it.name }) { option ->
+                val on = model.artist == option.name
+                Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(RoundedCornerShape(7.dp)).clickable { model.setInlineArtist(option.name); close() }.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    ArtistPortrait(model, option.name, Modifier.size(26.dp).clip(CircleShape), 11.sp)
+                    Spacer(Modifier.width(10.dp))
+                    Text(option.name, Modifier.weight(1f), color = if (on) Accent else Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${option.count}", color = Secondary, fontSize = 12.sp, style = TextStyle(fontFeatureSettings = "tnum"))
+                }
+            }
+        }
+        if (visible.isEmpty()) Text("No matching actresses", Modifier.padding(8.dp), color = Secondary)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { TextButton(onClick = close) { Text("Done") } }
+    }
+}
+
+@Composable
+private fun MoreFiltersDialog(model: LibraryModel, subtitledCount: Int, seriesCount: Int, close: () -> Unit) {
+    PickerDialog(close) {
+        Text("Filters", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Text("Duration", Modifier.padding(top = 12.dp, bottom = 4.dp), color = Secondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        DurationFilter.entries.forEach { option ->
+            PickerRow(option.label, 0, model.duration == option, check = true) { model.duration = option }
+        }
+        Text("Attributes", Modifier.padding(top = 12.dp, bottom = 4.dp), color = Secondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        PickerRow("English Subtitles (CC)", subtitledCount, model.onlySubtitled, multiple = true) { model.onlySubtitled = !model.onlySubtitled }
+        PickerRow("Part of a Series", seriesCount, model.onlySeries, multiple = true) { model.onlySeries = !model.onlySeries }
+        if (model.folder.isNotEmpty()) {
+            PickerRow("Unwatched Only", 0, model.list == SavedList.UNWATCHED, multiple = true) { model.list = if (model.list == SavedList.UNWATCHED) SavedList.ALL else SavedList.UNWATCHED }
+        }
+        Spacer(Modifier.weight(1f))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { TextButton(onClick = close) { Text("Done") } }
     }
 }
@@ -436,7 +722,7 @@ internal fun ArtistPortrait(model: LibraryModel, name: String, modifier: Modifie
 }
 
 private fun coverRequest(context: android.content.Context, model: LibraryModel, movie: Movie) =
-    ImageRequest.Builder(context).data(model.url(movie.thumbnail) + "?quality=cover&width=480").size(480, 270).build()
+    ImageRequest.Builder(context).data(model.url(movie.thumbnail) + "?quality=cover&width=960").size(960, 540).build()
 
 @Composable
 private fun Cover(model: LibraryModel, movie: Movie, modifier: Modifier = Modifier) {
@@ -464,6 +750,8 @@ private fun FilmTile(model: LibraryModel, movie: Movie, marks: Marks) {
     val position = model.positions[movie.id]
     val resumes = (position?.resume ?: 0.0) > 0
     val remaining = if (model.list == SavedList.CONTINUING && resumes) position?.remaining else null
+    val durationLabel = remaining ?: movie.minutes
+    val lead = movie.artists.firstOrNull { it != model.artist }
     var menu by remember { mutableStateOf(false) }
     Box {
         Column(Modifier.clip(RoundedCornerShape(8.dp)).combinedClickable(onClick = { model.open(movie) }, onLongClick = { menu = true }, onLongClickLabel = "Marks").testTag("movie-${movie.id}")) {
@@ -474,19 +762,26 @@ private fun FilmTile(model: LibraryModel, movie: Movie, marks: Marks) {
                     if (marks.watchLater && !(model.list == SavedList.CONTINUING && resumes)) MarkPlate(Icons.Filled.Schedule, "Watch Later")
                     if (marks.watched) MarkPlate(Icons.Filled.CheckCircle, "Watched")
                 }
-                Row(Modifier.align(Alignment.BottomEnd).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (movie.english) Badge("CC")
-                    (remaining ?: if (movie.duration > 0) "${(movie.duration / 60).toInt().coerceAtLeast(1)}m" else null)?.let { Badge(it) }
-                }
                 if (position != null && position.fraction > 0) FilmProgress(position, Modifier.align(Alignment.BottomCenter))
             }
-            Text(movie.displayTitle, Modifier.padding(top = 8.dp), fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(movie.byline(model.artist), Modifier.padding(top = 3.dp), fontSize = 12.sp, color = Secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(movie.displayTitle, Modifier.padding(top = 8.dp), fontSize = 13.5.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Row(Modifier.padding(top = 4.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (lead != null && model.artistPhotos[lead] != null) {
+                    ArtistPortrait(model, lead, Modifier.size(16.dp).clip(CircleShape), 7.sp)
+                }
+                Text(movie.byline(model.artist), Modifier.weight(1f), fontSize = 12.sp, color = Secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (movie.english) Text("CC", color = Accent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                if (durationLabel.isNotEmpty()) Text(durationLabel, color = Secondary, fontSize = 11.5.sp, style = TextStyle(fontFeatureSettings = "tnum"))
+            }
         }
         DropdownMenu(menu, { menu = false }, containerColor = Raised) {
             listOf(Triple("favorite", "Favorite", Icons.Filled.Favorite), Triple("watchLater", "Watch Later", Icons.Filled.Schedule), Triple("watched", "Watched", Icons.Filled.CheckCircle)).forEach { (field, label, icon) ->
                 val on = marks.get(field)
                 DropdownMenuItem(text = { Text(label, color = if (on) Accent else Color.White) }, leadingIcon = { Icon(icon, null, tint = if (on) Accent else Secondary) }, onClick = { model.toggle(movie, field); menu = false })
+            }
+            model.sortedPlaylists.forEach { playlist ->
+                val on = movie.id in playlist.items
+                DropdownMenuItem(text = { Text(playlist.name, color = if (on) Accent else Color.White) }, leadingIcon = { Icon(if (on) Icons.Filled.Check else Icons.Outlined.QueueMusic, null, tint = if (on) Accent else Secondary) }, onClick = { model.toggleMovieInPlaylist(movie.id, playlist.id); menu = false })
             }
         }
     }
@@ -500,6 +795,13 @@ private fun QuickLook(model: LibraryModel, movie: Movie, candidates: List<Movie>
     var previewError by remember { mutableStateOf(false) }; var loading by remember { mutableStateOf(true) }
     var playing by remember { mutableStateOf(false) }; var ended by remember { mutableStateOf(false) }; var muted by remember { mutableStateOf(false) }
     var prepared by remember { mutableStateOf(false) }
+    var inspectedIndex by remember { mutableStateOf<Int?>(null) }
+    var playlistsOpen by remember { mutableStateOf(false) }
+    val tiles by produceState(emptyList<androidx.compose.ui.graphics.ImageBitmap>(), movie.id) {
+        value = runCatching { model.storyboardTiles(movie.id) }.getOrDefault(emptyList())
+    }
+    val seriesParts = remember(movie.id, model.movies) { model.seriesList(movie) }
+    val relatedMovies = remember(movie.id, model.movies) { model.related(movie) }
     val preview = remember(movie.id) { ExoPlayer.Builder(context).build().apply { volume = 0.4f } }
     val lifecycle = LocalLifecycleOwner.current
     DisposableEffect(preview, lifecycle) {
@@ -532,26 +834,48 @@ private fun QuickLook(model: LibraryModel, movie: Movie, candidates: List<Movie>
                     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Box(Modifier.fillMaxWidth().aspectRatio(16f / 9).clip(RoundedCornerShape(8.dp)).background(Color.Black), contentAlignment = Alignment.Center) {
                             Cover(model, movie, Modifier.fillMaxWidth())
-                            if (prepared) AndroidView(factory = { PlayerView(it).apply { player = preview; useController = false; setShutterBackgroundColor(android.graphics.Color.TRANSPARENT) } }, modifier = Modifier.fillMaxSize().alpha(if (loading) 0f else 1f))
-                            if (loading && !previewError) Box(Modifier.background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(10.dp)).padding(12.dp)) { CircularProgressIndicator(Modifier.size(22.dp), color = Color.White, strokeWidth = 2.dp) }
-                            if (previewError) Column(Modifier.background(Color.Black.copy(alpha = 0.8f), RoundedCornerShape(8.dp)).padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (prepared && inspectedIndex == null) AndroidView(factory = { PlayerView(it).apply { player = preview; useController = false; setShutterBackgroundColor(android.graphics.Color.TRANSPARENT) } }, modifier = Modifier.fillMaxSize().alpha(if (loading) 0f else 1f))
+                            inspectedIndex?.let { idx ->
+                                tiles.getOrNull(idx)?.let { frame ->
+                                    Image(frame, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                                }
+                            }
+                            if (loading && !previewError && inspectedIndex == null) Box(Modifier.background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(10.dp)).padding(12.dp)) { CircularProgressIndicator(Modifier.size(22.dp), color = Color.White, strokeWidth = 2.dp) }
+                            if (previewError && inspectedIndex == null) Column(Modifier.background(Color.Black.copy(alpha = 0.8f), RoundedCornerShape(8.dp)).padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text("Couldn’t load preview", fontSize = 14.sp)
                                 PrimaryButton("Try Again", null) { previewRequest++ }
                             }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = { if (ended) { preview.seekTo(0); preview.play(); ended = false } else if (playing) preview.pause() else preview.play() }, enabled = prepared && !loading) {
-                                Icon(if (ended) Icons.Filled.Replay else if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (ended) "Replay" else if (playing) "Pause preview" else "Play preview")
+                            IconButton(onClick = {
+                                inspectedIndex = null
+                                if (ended) { preview.seekTo(0); preview.play(); ended = false } else if (playing) preview.pause() else preview.play()
+                            }, enabled = prepared && !loading) {
+                                Icon(if (ended) Icons.Filled.Replay else if (playing && inspectedIndex == null) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (ended) "Replay" else if (playing) "Pause preview" else "Play preview")
                             }
-                            MomentLine(movie.duration, moment, Modifier.weight(1f)) { moment = it; previewRequest++ }
+                            MomentLine(movie.duration, if (inspectedIndex == null) moment else -1, Modifier.weight(1f)) { inspectedIndex = null; moment = it; previewRequest++ }
                             IconButton(onClick = { muted = !muted; preview.volume = if (muted) 0f else 0.4f }) { Icon(if (muted) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp, if (muted) "Unmute" else "Mute", tint = Secondary) }
+                        }
+                        if (tiles.isNotEmpty()) {
+                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                tiles.forEachIndexed { index, tile ->
+                                    val on = inspectedIndex == index
+                                    Column(Modifier.clip(RoundedCornerShape(6.dp)).clickable {
+                                        if (on) inspectedIndex = null else { preview.pause(); inspectedIndex = index }
+                                    }.padding(2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Image(tile, null, Modifier.size(96.dp, 54.dp).clip(RoundedCornerShape(5.dp))
+                                            .border(if (on) 1.5.dp else 1.dp, if (on) Accent else Color.White.copy(alpha = 0.08f), RoundedCornerShape(5.dp)), contentScale = ContentScale.Crop)
+                                        Text(timestamp(SpriteSheet.seconds(movie.duration, index)), color = if (on) Accent else Secondary, fontSize = 10.sp, style = TextStyle(fontFeatureSettings = "tnum"))
+                                    }
+                                }
+                            }
                         }
                     }
                 }
                 val details: @Composable (Modifier) -> Unit = { modifier ->
                     Column(modifier, verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            SelectionContainer { Text(movie.displayTitle, Modifier.padding(end = if (wide) 36.dp else 0.dp), fontSize = 24.sp, lineHeight = 29.sp, fontWeight = FontWeight.Bold) }
+                            SelectionContainer { Text(movie.displayTitle, Modifier.padding(end = if (wide) 36.dp else 0.dp).testTag("film-title"), fontSize = 24.sp, lineHeight = 29.sp, fontWeight = FontWeight.Bold) }
                             Text(listOf(movie.facts, if (movie.english) "English subtitles" else "").filter { it.isNotEmpty() }.joinToString(", "), color = Secondary, fontSize = 14.sp)
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -566,7 +890,7 @@ private fun QuickLook(model: LibraryModel, movie: Movie, candidates: List<Movie>
                                 }
                             }
                         }
-                        Row(Modifier.offset(x = (-8).dp)) {
+                        Row(Modifier.offset(x = (-8).dp).horizontalScroll(rememberScrollState())) {
                             listOf(Triple("favorite", "Favorite", Icons.Outlined.FavoriteBorder to Icons.Filled.Favorite), Triple("watchLater", "Watch Later", Icons.Outlined.Schedule to Icons.Filled.Schedule), Triple("watched", "Watched", Icons.Outlined.CheckCircle to Icons.Filled.CheckCircle)).forEach { (field, label, icons) ->
                                 val on = (model.marks[movie.id] ?: Marks()).get(field)
                                 Row(Modifier.clip(RoundedCornerShape(7.dp)).clickable { model.toggle(movie, field) }.heightIn(min = 40.dp).padding(horizontal = 8.dp).testTag("mark-$field").semantics(mergeDescendants = true) { stateDescription = if (on) "On" else "Off" }, verticalAlignment = Alignment.CenterVertically) {
@@ -574,9 +898,15 @@ private fun QuickLook(model: LibraryModel, movie: Movie, candidates: List<Movie>
                                     Text(label, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = if (on) Accent else Color.White)
                                 }
                             }
+                            val inCount = model.sortedPlaylists.count { movie.id in it.items }
+                            Row(Modifier.clip(RoundedCornerShape(7.dp)).clickable { playlistsOpen = true }.heightIn(min = 40.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Outlined.QueueMusic, null, Modifier.size(17.dp), tint = if (inCount > 0) Accent else Color.White); Spacer(Modifier.width(6.dp))
+                                Text(if (inCount > 0) "Playlists ($inCount)" else "Playlist", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = if (inCount > 0) Accent else Color.White)
+                            }
                         }
                         if (movie.description.isNotBlank() && movie.description != "null") SelectionContainer { Text(movie.description, fontSize = 14.sp, lineHeight = 21.sp, color = Color.White.copy(alpha = 0.88f)) }
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            model.prevPart(movie)?.let { prev -> MetaRow("Previous") { Box(Modifier.clickable { model.open(prev) }.heightIn(min = 32.dp), contentAlignment = Alignment.CenterStart) { LinkText(prev.displayTitle) } } }
                             model.nextPart(movie)?.let { next -> MetaRow("Next part") { Box(Modifier.clickable { model.open(next) }.heightIn(min = 32.dp).testTag("film-next-part"), contentAlignment = Alignment.CenterStart) { LinkText(next.displayTitle) } } }
                             if (movie.artists.isNotEmpty()) MetaRow("Artists") {
                                 FlowRow(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -600,6 +930,38 @@ private fun QuickLook(model: LibraryModel, movie: Movie, candidates: List<Movie>
                             }
                             if (movie.release.isNotEmpty()) MetaRow("Released") { Text(releaseDate(movie.release), fontSize = 14.sp, modifier = Modifier.heightIn(min = 32.dp).wrapContentHeight(Alignment.CenterVertically)) }
                         }
+                        if (seriesParts.size > 1) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                val idx = seriesParts.indexOfFirst { it.id == movie.id }.coerceAtLeast(0) + 1
+                                Text("Series, Part $idx of ${seriesParts.size}", color = Secondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                seriesParts.forEachIndexed { i, part ->
+                                    val current = part.id == movie.id
+                                    val watched = model.marks[part.id]?.watched == true
+                                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(7.dp))
+                                        .background(if (current) Accent.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.04f))
+                                        .clickable(enabled = !current) { model.open(part) }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text("${i + 1}", color = if (current) Accent else Secondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, style = TextStyle(fontFeatureSettings = "tnum"))
+                                        Text(part.displayTitle, Modifier.weight(1f), color = if (current) Accent else Color.White, fontSize = 13.sp, fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        if (watched) Icon(Icons.Filled.Check, null, Modifier.size(14.dp), tint = Accent)
+                                        if (part.minutes.isNotEmpty()) Text(part.minutes, color = Secondary, fontSize = 11.5.sp)
+                                    }
+                                }
+                            }
+                        }
+                        if (relatedMovies.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("More Like This", color = Secondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    relatedMovies.forEach { related ->
+                                        Column(Modifier.width(136.dp).clip(RoundedCornerShape(6.dp)).clickable { model.open(related) }) {
+                                            Cover(model, related, Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)))
+                                            Text(related.displayTitle, Modifier.padding(top = 4.dp), fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         FileInfo(movie)
                     }
                 }
@@ -615,6 +977,24 @@ private fun QuickLook(model: LibraryModel, movie: Movie, candidates: List<Movie>
                     }
                 }
             }
+        }
+    }
+    if (playlistsOpen) {
+        var newName by remember { mutableStateOf("") }
+        PickerDialog({ playlistsOpen = false }) {
+            Text("Playlists", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            LazyColumn(Modifier.weight(1f).padding(top = 8.dp)) {
+                items(model.sortedPlaylists, key = { it.id }) { playlist ->
+                    PickerRow(playlist.name, model.playlistCount(playlist.id), movie.id in playlist.items, multiple = true) {
+                        model.toggleMovieInPlaylist(movie.id, playlist.id)
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(newName, { newName = it }, Modifier.weight(1f), label = { Text("New playlist") }, singleLine = true)
+                TextButton(onClick = { if (newName.isNotBlank()) { model.createPlaylist(newName, movie.id); newName = "" } }) { Text("Add") }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { TextButton(onClick = { playlistsOpen = false }) { Text("Done") } }
         }
     }
 }
@@ -688,6 +1068,9 @@ private fun NativePlayer(model: LibraryModel, movie: Movie, close: () -> Unit) {
     var controls by remember { mutableStateOf(true) }; var reveal by remember { mutableIntStateOf(0) }; var tracks by remember { mutableStateOf(false) }
     var scrub by remember { mutableStateOf<Float?>(null) }
     var description by remember { mutableStateOf(false) }
+    val spriteTiles by produceState(emptyList<androidx.compose.ui.graphics.ImageBitmap>(), movie.id) {
+        value = runCatching { model.storyboardTiles(movie.id) }.getOrDefault(emptyList())
+    }
     val lifecycle = LocalLifecycleOwner.current
     DisposableEffect(session, lifecycle) { val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) session.pause() }; lifecycle.lifecycle.addObserver(observer); onDispose { lifecycle.lifecycle.removeObserver(observer); session.close() } }
     val keyboardFocus = remember { FocusRequester() }
@@ -705,8 +1088,9 @@ private fun NativePlayer(model: LibraryModel, movie: Movie, close: () -> Unit) {
                 .onPreviewKeyEvent { event ->
                     if (description || tracks || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     when (event.key) {
-                        Key.DirectionLeft, Key.MediaRewind -> { session.seek(session.position - 5); true }
-                        Key.DirectionRight, Key.MediaFastForward -> { session.seek(session.position + 5); true }
+                        Key.DirectionLeft, Key.MediaRewind -> { session.seek(session.position - if (event.isShiftPressed) 30 else 5); true }
+                        Key.DirectionRight, Key.MediaFastForward -> { session.seek(session.position + if (event.isShiftPressed) 30 else 5); true }
+                        Key.L -> { session.cycleLoop(); controls = true; reveal++; true }
                         Key.Spacebar, Key.MediaPlayPause -> { if (event.nativeKeyEvent.repeatCount == 0) session.toggle(); controls = true; reveal++; true }
                         Key.MediaPlay -> { session.resume(); controls = true; reveal++; true }
                         Key.MediaPause -> { session.pause(); controls = true; reveal++; true }
@@ -754,23 +1138,61 @@ private fun NativePlayer(model: LibraryModel, movie: Movie, close: () -> Unit) {
                         }
                         Spacer(Modifier.weight(1f))
                         Column(Modifier.fillMaxWidth().background(Brush.verticalGradient(0f to Color.Transparent, 0.45f to Color.Black.copy(alpha = 0.55f), 1f to Color.Black.copy(alpha = 0.9f))).safeDrawingPadding().padding(start = 16.dp, end = 16.dp, top = 40.dp, bottom = 8.dp)) {
+                            val scrubSec = scrub?.toDouble()
+                            if (scrubSec != null && duration > 0 && spriteTiles.isNotEmpty()) {
+                                val tile = spriteTiles[SpriteSheet.index(scrubSec, duration)]
+                                val frac = (scrubSec / duration).toFloat().coerceIn(0f, 1f)
+                                BoxWithConstraints(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                                    val cardW = 160.dp
+                                    val x = ((maxWidth - cardW) * frac).coerceAtLeast(0.dp)
+                                    Column(Modifier.offset(x = x).width(cardW).clip(RoundedCornerShape(8.dp))
+                                        .background(Color.Black.copy(alpha = 0.88f))
+                                        .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(8.dp))
+                                        .padding(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Image(tile, null, Modifier.fillMaxWidth().aspectRatio(16f / 9).clip(RoundedCornerShape(5.dp)), contentScale = ContentScale.Crop)
+                                        Text(timestamp(scrubSec), Modifier.padding(top = 3.dp), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, style = TextStyle(fontFeatureSettings = "tnum"))
+                                    }
+                                }
+                            }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(timestamp(shown), Modifier.widthIn(min = if (duration >= 3600) 54.dp else 38.dp).testTag("playback-time"), fontSize = 12.sp, fontWeight = FontWeight.Medium, style = TextStyle(fontFeatureSettings = "tnum"))
                                 val sliderColors = SliderDefaults.colors(thumbColor = Accent, activeTrackColor = Accent, inactiveTrackColor = Color.White.copy(alpha = 0.25f))
                                 val sliderInteraction = remember { MutableInteractionSource() }
-                                Slider(value = scrub ?: session.position.toFloat(), onValueChange = { scrub = it; reveal++ }, onValueChangeFinished = { scrub?.let { session.seek(it.toDouble()) }; scrub = null },
-                                    valueRange = 0f..maxOf(1f, duration.toFloat()), modifier = Modifier.weight(1f).padding(horizontal = 8.dp).testTag("playback-position"), colors = sliderColors, interactionSource = sliderInteraction,
-                                    thumb = { SliderDefaults.Thumb(sliderInteraction, colors = sliderColors, thumbSize = androidx.compose.ui.unit.DpSize(14.dp, 14.dp), modifier = Modifier.background(Accent, CircleShape)) },
-                                    track = { SliderDefaults.Track(it, Modifier.height(4.dp), colors = sliderColors, drawStopIndicator = null, thumbTrackGapSize = 0.dp) })
+                                Box(Modifier.weight(1f).padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) {
+                                    Slider(value = scrub ?: session.position.toFloat(), onValueChange = { scrub = it; reveal++ }, onValueChangeFinished = { scrub?.let { session.seek(it.toDouble()) }; scrub = null },
+                                        valueRange = 0f..maxOf(1f, duration.toFloat()), modifier = Modifier.fillMaxWidth().testTag("playback-position"), colors = sliderColors, interactionSource = sliderInteraction,
+                                        thumb = { SliderDefaults.Thumb(sliderInteraction, colors = sliderColors, thumbSize = androidx.compose.ui.unit.DpSize(14.dp, 14.dp), modifier = Modifier.background(Accent, CircleShape)) },
+                                        track = { SliderDefaults.Track(it, Modifier.height(4.dp), colors = sliderColors, drawStopIndicator = null, thumbTrackGapSize = 0.dp) })
+                                    val a = session.loopA
+                                    if (a != null && duration > 0) {
+                                        BoxWithConstraints(Modifier.fillMaxWidth().height(14.dp)) {
+                                            val ax = maxWidth * (a / duration).toFloat().coerceIn(0f, 1f)
+                                            val b = session.loopB
+                                            if (b != null) {
+                                                val bx = maxWidth * (b / duration).toFloat().coerceIn(0f, 1f)
+                                                Box(Modifier.offset(x = ax, y = 5.dp).width((bx - ax).coerceAtLeast(4.dp)).height(4.dp).background(Accent.copy(alpha = 0.7f), CircleShape))
+                                                Box(Modifier.offset(x = (bx - 4.dp).coerceAtLeast(0.dp), y = 3.dp).size(8.dp).background(Accent, CircleShape))
+                                            }
+                                            Box(Modifier.offset(x = (ax - 4.dp).coerceAtLeast(0.dp), y = 3.dp).size(8.dp).background(Accent, CircleShape))
+                                        }
+                                    }
+                                }
                                 Text("−" + timestamp((duration - shown).coerceAtLeast(0.0)), Modifier.widthIn(min = if (duration >= 3600) 60.dp else 44.dp).testTag("playback-remaining"), fontSize = 12.sp, fontWeight = FontWeight.Medium, textAlign = androidx.compose.ui.text.style.TextAlign.End, style = TextStyle(fontFeatureSettings = "tnum"))
                             }
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 IconButton(onClick = { session.toggle(); reveal++ }, modifier = Modifier.testTag("player-toggle")) { Icon(if (session.paused) Icons.Filled.PlayArrow else Icons.Filled.Pause, if (session.paused) "Play" else "Pause") }
+                                IconButton(onClick = { session.seek(session.position - 30); reveal++ }) { Icon(Icons.Outlined.Replay30, "Back 30 seconds") }
                                 IconButton(onClick = { session.seek(session.position - 5); reveal++ }) { Icon(Icons.Outlined.Replay5, "Back 5 seconds") }
                                 IconButton(onClick = { session.seek(session.position + 5); reveal++ }) { Icon(Icons.Outlined.Forward5, "Forward 5 seconds") }
+                                IconButton(onClick = { session.seek(session.position + 30); reveal++ }) { Icon(Icons.Outlined.Forward30, "Forward 30 seconds") }
                                 Row(Modifier.weight(1f).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                                     Text(movie.displayTitle, Modifier.weight(1f, fill = false), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     if (movie.release.length >= 4) Text(movie.release.take(4), Modifier.padding(start = 8.dp), color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp)
+                                }
+                                Box(Modifier.width(42.dp).height(28.dp).clip(RoundedCornerShape(6.dp))
+                                    .background(if (session.loopB != null) Accent else if (session.loopA != null) Accent.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.1f))
+                                    .clickable { session.cycleLoop(); reveal++ }.testTag("player-ab-loop"), contentAlignment = Alignment.Center) {
+                                    Text(if (session.loopA == null) "A-B" else if (session.loopB == null) "A…" else "A-B", color = if (session.loopB != null) Color.Black else if (session.loopA != null) Accent else Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 }
                                 IconButton(onClick = { description = true; controls = true; reveal++ }) { Icon(Icons.Outlined.Info, "Movie Description") }
                                 Box {

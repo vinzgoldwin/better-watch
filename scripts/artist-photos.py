@@ -52,9 +52,20 @@ def iafd(name, doh):
 
 
 def javdatabase(name, doh):
-    slug = re.sub(r'[^a-z0-9]+', '-', unicodedata.normalize('NFKD', re.sub(r'\(.*?\)', '', name)).encode('ascii', 'ignore').decode().lower()).strip('-')
-    data = slug and fetch(f'https://www.javdatabase.com/idolimages/full/{slug}.webp', doh)
-    return data if data and data[:4] == b'RIFF' and data[8:12] == b'WEBP' else None
+    clean = re.sub(r'\(.*?\)', '', name).strip()
+    words = [w for w in re.split(r'\s+', clean) if w]
+    candidates = [clean]
+    if len(words) == 2:
+        candidates.append(f'{words[1]} {words[0]}')
+    for candidate in candidates:
+        slug = re.sub(r'[^a-z0-9]+', '-', unicodedata.normalize('NFKD', candidate).encode('ascii', 'ignore').decode().lower()).strip('-')
+        if not slug:
+            continue
+        for ext, magic in (('webp', lambda d: d[:4] == b'RIFF' and d[8:12] == b'WEBP'), ('jpg', lambda d: d[:2] == b'\xff\xd8')):
+            data = fetch(f'https://www.javdatabase.com/idolimages/full/{slug}.{ext}', doh)
+            if data and magic(data):
+                return data
+    return None
 
 
 def portrait(data, detector):

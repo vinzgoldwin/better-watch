@@ -44,6 +44,8 @@ struct SubtitleCue {
     @Published var media: MediaDescription?
     @Published var subtitle = "off"
     @Published var subtitleText = ""
+    @Published var loopA: Double?
+    @Published var loopB: Double?
     private var cues: [SubtitleCue] = []
     private var task: Task<Void, Never>?
     private var subtitleTask: Task<Void, Never>?
@@ -65,6 +67,9 @@ struct SubtitleCue {
             MainActor.assumeIsolated {
                 guard let self, !self.closed else { return }
                 if self.seekTarget == nil { self.position = max(0, time.seconds.isFinite ? time.seconds : 0) }
+                if let a = self.loopA, let b = self.loopB, self.seekTarget == nil, self.player.rate > 0, self.position >= b {
+                    self.seek(a)
+                }
                 self.subtitleText = self.cues.first { self.position >= $0.start && self.position < $0.end }?.text ?? ""
                 if self.player.rate > 0 && Date().timeIntervalSince(self.lastSaved) >= 15 { self.save() }
             }
@@ -118,6 +123,25 @@ struct SubtitleCue {
         player.play(); paused = false; UIApplication.shared.isIdleTimerDisabled = true
     }
     func toggle() { if paused { resume() } else { pause() } }
+    func cycleLoop() {
+        guard duration > 0 else { return }
+        if loopA == nil {
+            loopA = max(0, min(position, duration))
+            loopB = nil
+        } else if loopB == nil {
+            let first = loopA ?? 0
+            let second = max(0, min(position, duration))
+            let a = min(first, second)
+            var b = max(first, second)
+            if b - a < 1 { b = min(duration, a + 5) }
+            guard b - a >= 1 else { clearLoop(); return }
+            loopA = a; loopB = b
+            if position >= b || position < a { seek(a) }
+        } else {
+            clearLoop()
+        }
+    }
+    func clearLoop() { loopA = nil; loopB = nil }
     func seek(_ seconds: Double) {
         completed = false
         let target = max(0, min(duration, seconds))

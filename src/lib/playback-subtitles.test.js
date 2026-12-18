@@ -21,6 +21,13 @@ test('matches adjacent and catalog English subtitles without following symlinks 
     assert.equal(await catalog.file(tracks[0].id),await realpath(join(root,'jav','ABC-123.en.srt')));
     await assert.rejects(catalog.file('../../ABC-123.en.srt'));
     await assert.rejects(catalog.tracks({path:outside,relativePath:'jav/ABC-123.mp4'}));
+    await mkdir(join(root,'Heroine','sub-bedrock'),{recursive:true});
+    const heroinePath = join(root,'Heroine','GHNU-01.mp4');
+    await writeFile(heroinePath,'fixture');
+    await writeFile(join(root,'Heroine','sub-bedrock','GHNU-01.en.srt'),'fixture');
+    const heroineTracks = await catalog.tracks({path:heroinePath,relativePath:'Heroine/GHNU-01.mp4'});
+    assert.equal(heroineTracks.length,1);
+    assert.equal(await catalog.file(heroineTracks[0].id),await realpath(join(root,'Heroine','sub-bedrock','GHNU-01.en.srt')));
     await rm(join(root,'jav','ABC-123.en.srt')); await symlink(outside,join(root,'jav','ABC-123.en.srt'));
     await assert.rejects(catalog.file(tracks[0].id),/outside/);
   } finally { await rm(temp,{recursive:true,force:true}); }

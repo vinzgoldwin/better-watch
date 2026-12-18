@@ -12,7 +12,17 @@ struct RootView: View {
     @State private var categorySearch = ""
     @State private var subfolderOpen = false
     @State private var folderSearch = ""
+    @State private var artistPickerOpen = false
+    @State private var inlineArtistSearch = ""
+    @State private var studioPickerOpen = false
+    @State private var studioSearch = ""
+    @State private var moreFiltersOpen = false
     @State private var sortOpen = false
+    @State private var artistSortOpen = false
+    @State private var newPlaylistOpen = false
+    @State private var newPlaylistName = ""
+    @State private var renamePlaylistTarget: Playlist?
+    @State private var renamePlaylistName = ""
     @FocusState private var searchFocused: Bool
     @FocusState private var pickFocused: Bool
     @State private var isFullscreen = false
@@ -25,19 +35,15 @@ struct RootView: View {
     @FocusState private var artistsFocused: Bool
     @FocusState private var sidebarFocus: SidebarItem?
     @State private var toolsFrame = CGRect.zero
-    @State private var filterSpace: CGFloat = .infinity
-    @State private var headerWidth: CGFloat = 0
-    @State private var titleWidth: CGFloat = 0
-    @State private var filterWidths: [FilterWidth: CGFloat] = [:]
     private var showsTabRow: Bool { !store.playbacks.isEmpty && !(isFullscreen && store.playback != nil) }
     private var content: some View {
         VStack(spacing: 0) {
             if showsTabRow { PlaybackTabBar(store: store, leading: isFullscreen ? 8 : 78).zIndex(2) }
             ZStack {
                 NavigationSplitView {
-                    sidebar.navigationSplitViewColumnWidth(min: 214, ideal: 224, max: 280)
+                    sidebar.navigationSplitViewColumnWidth(min: 236, ideal: 256, max: 300)
                         .toolbar(removing: .sidebarToggle)
-                        .ignoresSafeArea(.container, edges: .top)
+                        .ignoresSafeArea(.all, edges: .top)
                 } detail: {
                     Group {
                         switch store.phase {
@@ -96,6 +102,16 @@ struct RootView: View {
             Button("Delete from Drive", role: .destructive) { if let m = store.deleteCandidate { store.delete(m) }; store.deleteCandidate = nil }
         } message: { Text("This removes the film from the drive. You can’t undo this.") }
         .alert(alertParts(store.notice).0, isPresented: Binding(get: { store.notice != nil }, set: { if !$0 { store.notice = nil } })) { Button("OK") { store.notice = nil } } message: { Text(alertParts(store.notice).1) }
+        .alert("New Playlist", isPresented: $newPlaylistOpen) {
+            TextField("Playlist name", text: $newPlaylistName)
+            Button("Cancel", role: .cancel) { newPlaylistName = "" }
+            Button("Create") { store.createPlaylist(name: newPlaylistName); newPlaylistName = "" }
+        }
+        .alert("Rename Playlist", isPresented: Binding(get: { renamePlaylistTarget != nil }, set: { if !$0 { renamePlaylistTarget = nil } })) {
+            TextField("Playlist name", text: $renamePlaylistName)
+            Button("Cancel", role: .cancel) { renamePlaylistTarget = nil }
+            Button("Save") { if let target = renamePlaylistTarget { store.renamePlaylist(target.id, name: renamePlaylistName) }; renamePlaylistTarget = nil }
+        }
     }
     private func alertParts(_ text: String?) -> (String, String) {
         let text = text ?? ""
@@ -150,24 +166,83 @@ struct RootView: View {
             return event
         }
     }
+    private var primaryLists: [SavedList] { [.all, .continuing] }
+    private var secondaryLists: [SavedList] { [.favorite, .watchLater, .unwatched, .watched] }
     private var sidebar: some View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
-                    ForEach(SavedList.allCases) { list in
-                        SidebarRow(title: list.rawValue, symbol: list.symbol, selected: running && sidebarSelection == .list(list)) { store.chooseList(list) }
+                    ForEach(primaryLists) { list in
+                        let c = store.listCount(list)
+                        SidebarRow(title: list.rawValue, symbol: list.symbol, count: c > 0 ? c : nil, accentCount: list == .continuing && c > 0, selected: running && sidebarSelection == .list(list)) { store.chooseList(list) }
                             .focused($sidebarFocus, equals: .list(list))
                     }
-                    SidebarRow(title: "Artists", symbol: "person.2", selected: running && sidebarSelection == .artists) { store.showArtists = true }
+                    SidebarRow(title: "Artists", symbol: "person.2", count: store.leadArtistCount > 0 ? store.leadArtistCount : nil, selected: running && sidebarSelection == .artists) { store.showArtists = true }
                         .focused($sidebarFocus, equals: .artists)
-                    if !store.folders.isEmpty {
-                        Text("Folders").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary).padding(.leading, 8).padding(.top, 16).padding(.bottom, 4)
-                        ForEach(store.folders, id: \.self) { folder in
-                            SidebarRow(title: folder, symbol: "folder", count: store.folderCounts[folder], selected: running && sidebarSelection == .folder(folder)) { store.chooseFolder(folder) }
-                                .focused($sidebarFocus, equals: .folder(folder))
+
+                    SidebarSectionHeader(title: "Lists").padding(.top, 14)
+                    ForEach(secondaryLists) { list in
+                        let c = store.listCount(list)
+                        SidebarRow(title: list.rawValue, symbol: list.symbol, count: c > 0 ? c : nil, selected: running && sidebarSelection == .list(list)) { store.chooseList(list) }
+                            .focused($sidebarFocus, equals: .list(list))
+                    }
+
+                    HStack(spacing: 6) {
+                        SidebarSectionHeader(title: "Playlists")
+                        Spacer(minLength: 4)
+                        Button { newPlaylistName = ""; newPlaylistOpen = true } label: {
+                            Image(systemName: "plus").font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(.secondary).frame(width: 20, height: 20).contentShape(Rectangle())
+                        }.buttonStyle(QuietButtonStyle(radius: 5)).help("New playlist")
+                    }.padding(.top, 14).padding(.trailing, 2)
+                    ForEach(store.sortedPlaylists) { playlist in
+                        let c = store.playlistCount(playlist.id)
+                        SidebarRow(title: playlist.name, symbol: "music.note.list", count: c > 0 ? c : nil, selected: running && sidebarSelection == .playlist(playlist.id)) { store.choosePlaylist(playlist.id) }
+                            .focused($sidebarFocus, equals: .playlist(playlist.id))
+                            .contextMenu {
+                                Button("Rename…") { renamePlaylistTarget = playlist; renamePlaylistName = playlist.name }
+                                Button("Delete", role: .destructive) { store.deletePlaylist(playlist.id) }
+                            }
+                    }
+
+                    if !store.favoriteArtists.isEmpty {
+                        SidebarSectionHeader(title: "Favorite Artists").padding(.top, 14)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(store.favoriteArtists, id: \.self) { name in
+                                    let active = running && !store.showArtists && store.query.artist == name
+                                    Button { store.chooseArtist(name) } label: {
+                                        ArtistPortrait(name: name, path: store.artistPhotos[name], initialsSize: 12)
+                                            .frame(width: 34, height: 34).clipShape(Circle())
+                                            .overlay { Circle().strokeBorder(active ? accent : Color.white.opacity(0.14), lineWidth: active ? 2 : 1) }
+                                    }.buttonStyle(QuietButtonStyle(circle: true)).help(name)
+                                }
+                            }.padding(.horizontal, 6).padding(.vertical, 4)
                         }
                     }
-                }.padding(.horizontal, 10).padding(.top, isFullscreen ? 10 : showsTabRow ? 14 : 44).padding(.bottom, 8)
+
+                    if !store.folders.isEmpty {
+                        HStack(spacing: 6) {
+                            SidebarSectionHeader(title: "Collections")
+                            Spacer(minLength: 4)
+                            Button { store.toggleFolderSort() } label: {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "arrow.up.arrow.down").font(.system(size: 9, weight: .semibold))
+                                    Text(store.folderSort == .count ? "Count" : "A–Z").font(.system(size: 10.5, weight: .medium))
+                                }.foregroundStyle(.secondary).padding(.horizontal, 6).frame(height: 20).contentShape(Rectangle())
+                            }.buttonStyle(QuietButtonStyle(radius: 5)).help("Sort collections by film count or name")
+                        }.padding(.top, 14).padding(.trailing, 2)
+                        ForEach(store.sortedFolders, id: \.self) { folder in
+                            SidebarCollectionRow(
+                                title: folder,
+                                count: store.folderCounts[folder] ?? 0,
+                                preview: store.folderPreviews[folder],
+                                selected: running && sidebarSelection == .folder(folder)
+                            ) { store.chooseFolder(folder) }
+                            .focused($sidebarFocus, equals: .folder(folder))
+                        }
+                    }
+                }.padding(.horizontal, 10).padding(.top, isFullscreen ? 12 : showsTabRow ? 14 : 44).padding(.bottom, 12)
                 .onKeyPress(.downArrow) { moveSidebar(1); return .handled }
                 .onKeyPress(.rightArrow) {
                     guard store.showArtists else { return focusGrid() }
@@ -175,22 +250,27 @@ struct RootView: View {
                 }
                 .onKeyPress(.upArrow) { moveSidebar(-1); return .handled }
             }.scrollBounceBehavior(.basedOnSize).disabled(store.phase != .running).opacity(store.phase == .running ? 1 : 0.6)
-            if let storage = store.storage, running { StorageMeter(storage: storage).padding(.horizontal, 18).padding(.top, 12) }
-            if store.syncPaused && store.phase == .running {
-                Label("Sync paused", systemImage: "arrow.triangle.2.circlepath").font(.caption).foregroundStyle(.secondary).help("Reconnecting to sync lists and progress")
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 18).padding(.top, 8)
+
+            VStack(alignment: .leading, spacing: 8) {
+                if let storage = store.storage, running { StorageMeter(storage: storage) }
+                if store.syncPaused && store.phase == .running {
+                    Label("Sync paused", systemImage: "arrow.triangle.2.circlepath").font(.caption).foregroundStyle(.secondary).help("Reconnecting to sync lists and progress")
+                }
+                Button { showTools() } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "gearshape").font(.system(size: 12, weight: .medium))
+                        Text("Tools").font(.system(size: 12.5, weight: .medium))
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary)
+                    }.foregroundStyle(.secondary).padding(.horizontal, 8).frame(height: 28).background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.white.opacity(0.04))).contentShape(Rectangle())
+                }.buttonStyle(QuietButtonStyle(radius: 6))
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { toolsFrame = $0 }
             }
-            Button { showTools() } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "gearshape")
-                    Text("Tools")
-                    Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
-                }.font(.system(size: 13)).foregroundStyle(.secondary).padding(.horizontal, 8).frame(height: 28).contentShape(Rectangle())
-            }.buttonStyle(QuietButtonStyle()).fixedSize()
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { toolsFrame = $0 }
-                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 9).padding(.vertical, 14)
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(0.03)))
+            .padding(.horizontal, 10).padding(.bottom, 10).padding(.top, 4)
         }
-        .background(sidebarInk.ignoresSafeArea())
+        .background(sidebarInk.ignoresSafeArea(.all))
     }
     private func showTools() {
         guard let view = NSApp.keyWindow?.contentView else { return }
@@ -207,7 +287,7 @@ struct RootView: View {
         let origin = NSPoint(x: toolsFrame.minX, y: toolsFrame.minY - 4)
         menu.popUp(positioning: nil, at: view.isFlipped ? origin : NSPoint(x: origin.x, y: view.bounds.height - origin.y), in: view)
     }
-    private enum SidebarItem: Hashable { case list(SavedList), artists, folder(String) }
+    private enum SidebarItem: Hashable { case list(SavedList), artists, playlist(String), folder(String) }
     private var running: Bool { store.phase == .running }
     private func focusGrid() -> KeyPress.Result {
         guard let id = store.filtered.first(where: { $0.id == store.lastSelectedID })?.id ?? store.filtered.first?.id else { return .ignored }
@@ -215,9 +295,10 @@ struct RootView: View {
         NotificationCenter.default.post(name: .init("BetterWatchRestoreFocus"), object: id)
         return .handled
     }
-    private var sidebarItems: [SidebarItem] { SavedList.allCases.map(SidebarItem.list) + [.artists] + store.folders.map(SidebarItem.folder) }
+    private var sidebarItems: [SidebarItem] { primaryLists.map(SidebarItem.list) + [.artists] + secondaryLists.map(SidebarItem.list) + store.sortedPlaylists.map { .playlist($0.id) } + store.sortedFolders.map(SidebarItem.folder) }
     private var sidebarSelection: SidebarItem {
         if store.showArtists || !store.query.artist.isEmpty { return .artists }
+        if !store.query.playlistID.isEmpty { return .playlist(store.query.playlistID) }
         if !store.query.folder.isEmpty { return .folder(store.query.folder) }
         return .list(store.query.list)
     }
@@ -228,38 +309,40 @@ struct RootView: View {
         switch items[index + step] {
         case .list(let list): store.chooseList(list)
         case .artists: store.showArtists = true
+        case .playlist(let id): store.choosePlaylist(id)
         case .folder(let folder): store.chooseFolder(folder)
         }
         if focused { sidebarFocus = items[index + step] }
     }
     private var library: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header.padding(.horizontal, 24).padding(.top, showsTabRow || isFullscreen ? 14 : 18).padding(.bottom, 8)
+            header.padding(.horizontal, 24).padding(.top, showsTabRow || isFullscreen ? 14 : 18).padding(.bottom, 6)
             if store.showArtists { artistBrowser } else if store.filtering && store.filtered.isEmpty { placeholderGrid } else {
-                FilmGrid(movies: store.filtered, resetKey: store.query.search, marks: store.marks, positions: store.positions, continuing: store.query.list == .continuing, open: store.open, play: store.play, toggle: store.toggle, delete: { store.deleteCandidate = $0 }, clear: clearLabel.map { label in (label, clearFilters) }, empty: emptyState, artist: store.query.artist, select: { store.lastSelectedID = $0.id })
-                    .id("\(store.query.folder)|\(store.query.subfolder)|\(store.query.list.rawValue)|\(store.query.sort.rawValue)|\(store.query.categories.sorted())|\(store.query.artist)")
+                FilmGrid(movies: store.filtered, resetKey: store.query.search, marks: store.marks, positions: store.positions, continuing: store.query.list == .continuing, density: store.density, artistPhotos: store.artistPhotos, playlists: store.sortedPlaylists, togglePlaylist: { store.toggleMovie($0.id, inPlaylist: $1) }, open: store.open, play: store.play, toggle: store.toggle, delete: { store.deleteCandidate = $0 }, clear: clearLabel.map { label in (label, clearFilters) }, empty: emptyState, artist: store.query.artist, select: { store.lastSelectedID = $0.id })
+                    .id("\(store.query.folder)|\(store.query.subfolder)|\(store.query.playlistID)|\(store.query.list.rawValue)|\(store.query.sort.rawValue)|\(store.query.sortReversed)|\(store.query.shuffleSeed)|\(store.query.categories.sorted())|\(store.query.matchAllCategories)|\(store.query.artist)|\(store.query.studio)|\(store.query.duration.rawValue)|\(store.query.onlySubtitled)|\(store.query.onlySeries)")
             }
         }
     }
     private var listFiltered: Bool { !store.query.folder.isEmpty && store.query.list != .all }
     private var placeholderGrid: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 18)], alignment: .leading, spacing: 16) {
-            ForEach(0..<15, id: \.self) { _ in
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: store.density.minWidth), spacing: 18)], alignment: .leading, spacing: 20) {
+            ForEach(0..<12, id: \.self) { _ in
                 VStack(alignment: .leading, spacing: 10) {
                     RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.06)).aspectRatio(16/9, contentMode: .fit)
-                    RoundedRectangle(cornerRadius: 3, style: .continuous).fill(Color.white.opacity(0.06)).frame(width: 120, height: 10)
-                    RoundedRectangle(cornerRadius: 3, style: .continuous).fill(Color.white.opacity(0.04)).frame(width: 84, height: 8)
+                    RoundedRectangle(cornerRadius: 3, style: .continuous).fill(Color.white.opacity(0.06)).frame(width: 140, height: 11)
+                    RoundedRectangle(cornerRadius: 3, style: .continuous).fill(Color.white.opacity(0.04)).frame(width: 96, height: 9)
                 }
             }
-        }.padding(.horizontal, 24).padding(.top, 18).frame(maxHeight: .infinity, alignment: .top).clipped().accessibilityHidden(true)
+        }.padding(.horizontal, 24).padding(.top, 14).frame(maxHeight: .infinity, alignment: .top).clipped().accessibilityHidden(true)
     }
     private var clearLabel: String? {
-        let filtered = !store.query.categories.isEmpty || !store.query.subfolder.isEmpty || listFiltered
+        let filtered = !store.query.categories.isEmpty || !store.query.subfolder.isEmpty || listFiltered || store.query.hasSecondaryFilters
         if !store.query.search.isEmpty { return filtered ? "Clear Filters" : "Clear Search" }
         return filtered ? "Clear Filters" : nil
     }
     private var emptyState: (String, String) {
         if clearLabel != nil { return store.query.search.isEmpty || clearLabel == "Clear Filters" ? ("No matching films", "line.3.horizontal.decrease.circle") : ("No matching films", "magnifyingglass") }
+        if !store.query.playlistID.isEmpty { return ("No films in this playlist yet", "music.note.list") }
         if !store.query.artist.isEmpty && store.query.list == .all { return ("No films by \(store.query.artist)", "person.2") }
         switch store.query.list {
         case .all: return store.query.folder.isEmpty ? ("No films yet", "film") : ("No films in \(store.query.folder)", "folder")
@@ -270,120 +353,275 @@ struct RootView: View {
         case .watched: return ("No watched films yet", "checkmark.circle")
         }
     }
-    private func clearFilters() { store.query.search = ""; store.query.categories = []; store.query.subfolder = ""; if listFiltered { store.query.list = .all } }
+    private func clearFilters() {
+        store.query.search = ""; store.query.categories = []; store.query.subfolder = ""; store.query.studio = ""; store.query.duration = .any; store.query.onlySubtitled = false; store.query.onlySeries = false
+        if listFiltered { store.query.list = .all }
+    }
     private var artistView: Bool { !store.showArtists && !store.query.artist.isEmpty }
+    private var visibleArtists: [String] { store.artistIndex.visible(store.artistSearch, filter: store.artistFilter, sort: store.artistSort, favorites: store.artistMarks) }
     private var header: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 10) {
                 if artistView {
                     Button { store.backToArtists() } label: { Image(systemName: "chevron.left").font(.system(size: 15, weight: .semibold)).frame(width: 28, height: 28).contentShape(Rectangle()) }
                         .buttonStyle(QuietButtonStyle()).keyboardShortcut("[", modifiers: .command).help("Back to Artists (⌘[)").padding(.leading, -9)
-                    ArtistPortrait(name: store.query.artist, path: store.artistPhotos[store.query.artist], initialsSize: 13).frame(width: 34, height: 34).clipShape(Circle())
                 }
                 titleRow
-                    .background(alignment: .leading) { titleRow.fixedSize().hidden().onGeometryChange(for: CGFloat.self) { $0.size.width } action: { titleWidth = $0 } }
-                Spacer(minLength: 12)
-                if oneRow { filterRow(.full, spacer: false) }
-                if store.showArtists { artistSearch }
-                if !store.showArtists {
+                Spacer(minLength: 10)
+                if store.showArtists {
+                    artistControls
+                } else {
+                    SearchField(prompt: artistView ? "Search films by \(store.query.artist)" : "Search films, artists, studios", text: $store.query.search, focus: $searchFocused)
+                        .frame(minWidth: 180, idealWidth: 240, maxWidth: 280)
+                        .onKeyPress(.downArrow) { focusGrid() }
+                        .onKeyPress(.escape) { focusGrid() }
+                    densityControl
+                    Button { store.shuffleGrid() } label: {
+                        FilterLabel(title: "Shuffle", symbol: "die.face.5", active: store.query.sort == .shuffle)
+                    }.buttonStyle(QuietButtonStyle()).fixedSize().help("Shuffle grid order (⇧⌘R)")
                     Button { store.pick() } label: { FilterLabel(title: "Pick for Me", symbol: "shuffle") }
                         .buttonStyle(QuietButtonStyle()).fixedSize().disabled(!store.canPick).focused($pickFocused).help(store.canPick ? "Preview a random unwatched film" : "No unwatched films here")
                 }
             }.frame(height: 36)
-            if !store.showArtists && !oneRow {
-                filters
+            if artistView { artistSpotlight }
+            if !store.showArtists {
+                filterBar
+                contextRibbon
             }
-        }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { headerWidth = $0 }
-        .background(alignment: .topLeading) {
-            ZStack(alignment: .topLeading) {
-                ForEach(FilterWidth.allCases, id: \.self) { tier in
-                    filterRow(tier, measuring: true).fixedSize()
-                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { filterWidths[tier] = $0 }
-                }
-            }.hidden().disabled(true).allowsHitTesting(false).accessibilityHidden(true)
         }
     }
     private var titleRow: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(store.showArtists ? "Artists" : store.heading).font(.system(size: 26, weight: .bold)).lineLimit(1).truncationMode(.tail)
+            Text(store.showArtists ? "Artists" : store.heading).font(.system(size: 24, weight: .bold)).lineLimit(1).truncationMode(.tail)
             if showsCount { Text(countText).font(.callout).foregroundStyle(.secondary).monospacedDigit().lineLimit(1).fixedSize() }
             if store.scanning { Label("Scanning library…", systemImage: "folder.badge.gearshape").font(.callout).foregroundStyle(.secondary).lineLimit(1).fixedSize() }
         }
     }
-    private var artistSearch: some View {
+    private var densityControl: some View {
+        HStack(spacing: 2) {
+            ForEach(GridDensity.allCases) { mode in
+                let selected = store.density == mode
+                Button { store.setDensity(mode) } label: {
+                    Image(systemName: mode.symbol).font(.system(size: 11.5, weight: selected ? .semibold : .regular))
+                        .foregroundStyle(selected ? accent : .secondary)
+                        .frame(width: 26, height: 24)
+                        .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(selected ? accent.opacity(0.18) : .clear))
+                        .contentShape(Rectangle())
+                }.buttonStyle(QuietButtonStyle(radius: 5)).help("\(mode.rawValue) covers")
+            }
+        }.padding(2).background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.white.opacity(0.06)))
+    }
+    private var artistSpotlight: some View {
+        let name = store.query.artist
+        let fav = store.artistMarks[name] == true
+        let totalMinutes = Int((store.artistIndex.totalDuration[name] ?? 0) / 60)
+        let runtimeText = totalMinutes >= 60 ? "\(totalMinutes / 60)h \(totalMinutes % 60)m" : totalMinutes > 0 ? "\(totalMinutes)m" : ""
+        let studios = (store.artistIndex.topStudios[name] ?? []).joined(separator: ", ")
+        let subtitle = [runtimeText, studios].filter { !$0.isEmpty }.joined(separator: ", ")
+        let cats = store.artistIndex.topCategories[name] ?? []
+        let backdrop = store.filtered.first?.thumbnail ?? store.artistPhotos[name]
+        return HStack(spacing: 14) {
+            ArtistPortrait(name: name, path: store.artistPhotos[name], initialsSize: 22)
+                .frame(width: 58, height: 58).clipShape(Circle())
+                .overlay { Circle().strokeBorder(Color.white.opacity(0.15), lineWidth: 1) }
+            VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
-                    SearchField(prompt: "Search artists", text: $store.artistSearch, focus: $searchFocused).frame(width: 280)
-                        .onKeyPress(.downArrow) {
-                            let visible = store.artistIndex.visible(store.artistSearch)
-                            guard !visible.isEmpty else { return .ignored }
-                            artistCursor = artistCursor ?? visible.firstIndex(of: store.lastArtist) ?? 0
-                            searchFocused = false; artistsFocused = true; return .handled
+                    if !subtitle.isEmpty { Text(subtitle).font(.system(size: 12.5)).foregroundStyle(.secondary).lineLimit(1) }
+                    Spacer(minLength: 8)
+                    Button { store.toggleArtistFavorite(name) } label: {
+                        FilterLabel(title: fav ? "Favorited" : "Favorite", symbol: fav ? "heart.fill" : "heart", active: fav, height: 26)
+                    }.buttonStyle(QuietButtonStyle()).fixedSize()
+                }
+                if !cats.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(cats, id: \.self) { cat in
+                                let key = cat.lowercased()
+                                let active = store.query.categories.contains(key)
+                                Button { store.toggleCategory(key) } label: {
+                                    Text(cat).font(.system(size: 11.5, weight: .medium)).foregroundStyle(active ? accent : .primary.opacity(0.86))
+                                        .padding(.horizontal, 9).frame(height: 24)
+                                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(active ? accent.opacity(0.18) : Color.white.opacity(0.08)))
+                                }.buttonStyle(QuietButtonStyle(radius: 6))
+                            }
                         }
-                    if !store.query.folder.isEmpty {
-                        Button { store.query.folder = ""; store.query.subfolder = "" } label: { FilterLabel(title: store.query.folder, symbol: "folder.fill", active: true, clear: true) }
-                            .buttonStyle(QuietButtonStyle()).help("Show artists from all folders")
                     }
                 }
-    }
-    private var oneRow: Bool { !store.showArtists && headerWidth - titleWidth - (artistView ? 90 : 0) - 150 >= (filterWidths[.full] ?? .infinity) + 110 }
-    private var showsCount: Bool { store.showArtists ? !store.artistIndex.visible(store.artistSearch).isEmpty : !store.filtered.isEmpty }
-    private var countText: String {
-        let count = store.showArtists ? store.artistIndex.visible(store.artistSearch).count : store.filtered.count
-        return "\(count) \(store.showArtists ? (count == 1 ? "artist" : "artists") : (count == 1 ? "film" : "films"))"
-    }
-    private enum FilterWidth: CaseIterable { case full, short, active, icons }
-    private var filterTier: FilterWidth { FilterWidth.allCases.first { (filterWidths[$0] ?? .infinity) <= filterSpace } ?? .icons }
-    private var filters: some View {
-        filterRow(filterTier)
-            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { filterSpace = $0 }
-    }
-    private func filterRow(_ width: FilterWidth, measuring: Bool = false, spacer: Bool = true) -> some View {
-        let prompt = width != .full ? "Search" : artistView ? "Search films by \(store.query.artist)" : "Search films, artists, categories"
-        let subfolder = store.query.subfolder.isEmpty ? "" : FolderBrowser.leaf(store.query.subfolder, titles: store.folderTitles)
-        let categories = store.query.categories.isEmpty ? "" : FilmQuery.categoryLabel(store.query.categories, options: store.categoryOptions)
-        func title(_ value: String, all: String, short: String) -> String {
-            switch width {
-            case .full: value.isEmpty ? all : value
-            case .short: value.isEmpty ? short : value
-            case .active: value
-            case .icons: ""
             }
         }
-        let labeled = width == .full || width == .short
-        return HStack(spacing: 8) {
-            let searchWidth: CGFloat = width == .full ? 250 : width == .icons ? 130 : 160
-            if measuring { Color.clear.frame(width: searchWidth, height: 28) } else {
-            SearchField(prompt: prompt, text: $store.query.search, focus: $searchFocused).frame(minWidth: spacer ? searchWidth : 280, idealWidth: spacer ? 130 : 280, maxWidth: spacer ? 360 : 280)
-                .onKeyPress(.downArrow) { focusGrid() }
-                .onKeyPress(.escape) { focusGrid() }
-            }
+        .padding(12)
+        .background {
+            ZStack {
+                Color.white.opacity(0.04)
+                if let backdrop { Backdrop(path: backdrop).opacity(0.8) }
+            }.clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+    }
+    private var artistControls: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 2) {
+                ForEach(ArtistFilter.allCases) { tab in
+                    let on = store.artistFilter == tab
+                    Button { store.artistFilter = tab } label: {
+                        Text(tab.rawValue).font(.system(size: 12, weight: on ? .semibold : .medium))
+                            .foregroundStyle(on ? accent : .secondary)
+                            .padding(.horizontal, 9).frame(height: 24)
+                            .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(on ? accent.opacity(0.18) : .clear))
+                            .contentShape(Rectangle())
+                    }.buttonStyle(QuietButtonStyle(radius: 5))
+                }
+            }.padding(2).background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.white.opacity(0.06)))
+            Button { artistSortOpen.toggle() } label: { FilterLabel(title: store.artistSort.rawValue, symbol: "arrow.up.arrow.down", menu: true) }
+                .buttonStyle(QuietButtonStyle()).popover(isPresented: $artistSortOpen, arrowEdge: .bottom) { artistSortPicker.presentationBackground(raised) }
+            SearchField(prompt: "Search artists", text: $store.artistSearch, focus: $searchFocused).frame(width: 220)
+                .onKeyPress(.downArrow) {
+                    let visible = visibleArtists
+                    guard !visible.isEmpty else { return .ignored }
+                    artistCursor = artistCursor ?? visible.firstIndex(of: store.lastArtist) ?? 0
+                    searchFocused = false; artistsFocused = true; return .handled
+                }
             if !store.query.folder.isEmpty {
-                Button { subfolderOpen.toggle() } label: {
-                    FilterLabel(title: title(subfolder, all: "All Subfolders", short: "Subfolders"), symbol: labeled ? nil : subfolder.isEmpty ? "folder" : "folder.fill", active: !subfolder.isEmpty, menu: true, maxWidth: 200)
-                }.buttonStyle(QuietButtonStyle()).help(subfolder.isEmpty ? "Filter by subfolder" : "Subfolder: \(subfolder)").popover(isPresented: measuring ? .constant(false) : $subfolderOpen, arrowEdge: .bottom) { subfolderPicker.presentationBackground(raised) }.onChange(of: subfolderOpen) { _, open in if !open { folderSearch = "" } }
+                Button { store.query.folder = ""; store.query.subfolder = "" } label: { FilterLabel(title: store.query.folder, symbol: "folder.fill", active: true, clear: true) }
+                    .buttonStyle(QuietButtonStyle()).help("Show artists from all folders")
             }
-            Button { categoriesOpen.toggle() } label: {
-                FilterLabel(title: title(categories, all: "All Categories", short: "Categories"), symbol: labeled ? nil : categories.isEmpty ? "tag" : "tag.fill", active: !categories.isEmpty, menu: true, maxWidth: 200)
-            }.buttonStyle(QuietButtonStyle()).help(categories.isEmpty ? "Filter by category" : store.query.categories.count == 1 ? "Category: \(categories)" : "Categories: \(categories)").popover(isPresented: measuring ? .constant(false) : $categoriesOpen, arrowEdge: .bottom) { categoryPicker.presentationBackground(raised) }.onChange(of: categoriesOpen) { _, open in if !open { categorySearch = "" } }
-            Button { sortOpen.toggle() } label: { FilterLabel(title: width == .icons ? "" : store.query.sort.rawValue, symbol: "arrow.up.arrow.down", menu: true) }
-                .buttonStyle(QuietButtonStyle()).help("Sort: \(store.query.sort.rawValue)").popover(isPresented: measuring ? .constant(false) : $sortOpen, arrowEdge: .bottom) { sortPicker.presentationBackground(raised) }
-            if listFiltered {
-                Button { store.query.list = .all } label: { FilterLabel(title: width == .icons ? "" : store.query.list.rawValue, symbol: store.query.list.symbol + ".fill", active: true, clear: true) }
-                    .buttonStyle(QuietButtonStyle()).help("Clear \(store.query.list.rawValue) filter")
+        }
+    }
+    private var artistSortPicker: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(ArtistSort.allCases) { option in
+                Button { store.artistSort = option; artistSortOpen = false } label: {
+                    HStack(spacing: 8) { Image(systemName: "checkmark").font(.system(size: 12, weight: .semibold)).frame(width: 14).opacity(store.artistSort == option ? 1 : 0); Text(option.rawValue); Spacer() }
+                        .foregroundStyle(store.artistSort == option ? accent : .primary)
+                        .padding(.horizontal, 8).frame(height: 28).contentShape(Rectangle())
+                }.buttonStyle(QuietButtonStyle())
             }
-            if artistView && !store.query.folder.isEmpty {
-                Button { store.query.folder = ""; store.query.subfolder = "" } label: { FilterLabel(title: width == .icons ? "" : store.query.folder, symbol: "folder.fill", active: true, clear: true) }
-                    .buttonStyle(QuietButtonStyle()).help("Show films from all folders")
+        }.padding(8).frame(width: 190)
+    }
+    private var showsCount: Bool { store.showArtists ? !visibleArtists.isEmpty : !store.filtered.isEmpty }
+    private var countText: String {
+        let count = store.showArtists ? visibleArtists.count : store.filtered.count
+        return "\(count) \(store.showArtists ? (count == 1 ? "artist" : "artists") : (count == 1 ? "film" : "films"))"
+    }
+    private var filterBar: some View {
+        let subfolder = store.query.subfolder.isEmpty ? "" : FolderBrowser.leaf(store.query.subfolder, titles: store.folderTitles)
+        let extraCount = (store.query.duration == .any ? 0 : 1) + (store.query.onlySubtitled ? 1 : 0) + (store.query.onlySeries ? 1 : 0)
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                if !store.query.folder.isEmpty {
+                    Button { subfolderOpen.toggle() } label: {
+                        FilterLabel(title: subfolder.isEmpty ? "Subfolders" : subfolder, symbol: subfolder.isEmpty ? "folder" : "folder.fill", active: !subfolder.isEmpty, menu: true, maxWidth: 180)
+                    }.buttonStyle(QuietButtonStyle()).popover(isPresented: $subfolderOpen, arrowEdge: .bottom) { subfolderPicker.presentationBackground(raised) }.onChange(of: subfolderOpen) { _, open in if !open { folderSearch = "" } }
+                }
+                if !artistView && store.scopeArtists.count > 1 {
+                    Button { artistPickerOpen.toggle() } label: {
+                        FilterLabel(title: "Actress", symbol: "person.2", menu: true)
+                    }.buttonStyle(QuietButtonStyle()).popover(isPresented: $artistPickerOpen, arrowEdge: .bottom) { inlineArtistPicker.presentationBackground(raised) }.onChange(of: artistPickerOpen) { _, open in if !open { inlineArtistSearch = "" } }
+                }
+                if store.studioOptions.count > 1 || !store.query.studio.isEmpty {
+                    Button { studioPickerOpen.toggle() } label: {
+                        FilterLabel(title: store.query.studio.isEmpty ? "Studio" : store.query.studio, symbol: "film.stack", active: !store.query.studio.isEmpty, menu: true, maxWidth: 160)
+                    }.buttonStyle(QuietButtonStyle()).popover(isPresented: $studioPickerOpen, arrowEdge: .bottom) { studioPicker.presentationBackground(raised) }.onChange(of: studioPickerOpen) { _, open in if !open { studioSearch = "" } }
+                }
+                Button { moreFiltersOpen.toggle() } label: {
+                    FilterLabel(title: extraCount > 0 ? "Filters (\(extraCount))" : "Filters", symbol: "slider.horizontal.3", active: extraCount > 0, menu: true)
+                }.buttonStyle(QuietButtonStyle()).popover(isPresented: $moreFiltersOpen, arrowEdge: .bottom) { moreFiltersPicker.presentationBackground(raised) }
+                HStack(spacing: 2) {
+                    Button { sortOpen.toggle() } label: { FilterLabel(title: store.query.sort.rawValue, symbol: "arrow.up.arrow.down", menu: true) }
+                        .buttonStyle(QuietButtonStyle()).popover(isPresented: $sortOpen, arrowEdge: .bottom) { sortPicker.presentationBackground(raised) }
+                    if store.query.sort.reversible {
+                        Button { store.toggleSortDirection() } label: {
+                            Image(systemName: sortDirectionUp ? "arrow.up" : "arrow.down").font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(store.query.sortReversed ? accent : .secondary)
+                                .frame(width: 26, height: 28).contentShape(Rectangle())
+                        }.buttonStyle(QuietButtonStyle()).help("Reverse sort order")
+                    }
+                }
+                if store.query.duration != .any {
+                    Button { store.query.duration = .any } label: { FilterLabel(title: store.query.duration.rawValue, active: true, clear: true) }.buttonStyle(QuietButtonStyle())
+                }
+                if store.query.onlySubtitled {
+                    Button { store.query.onlySubtitled = false } label: { FilterLabel(title: "English CC", active: true, clear: true) }.buttonStyle(QuietButtonStyle())
+                }
+                if store.query.onlySeries {
+                    Button { store.query.onlySeries = false } label: { FilterLabel(title: "Series", active: true, clear: true) }.buttonStyle(QuietButtonStyle())
+                }
+                if listFiltered {
+                    Button { store.query.list = .all } label: { FilterLabel(title: store.query.list.rawValue, symbol: store.query.list.symbol + ".fill", active: true, clear: true) }.buttonStyle(QuietButtonStyle())
+                }
+                if artistView && !store.query.folder.isEmpty {
+                    Button { store.query.folder = ""; store.query.subfolder = "" } label: { FilterLabel(title: store.query.folder, symbol: "folder.fill", active: true, clear: true) }.buttonStyle(QuietButtonStyle())
+                }
+                if clearLabel != nil {
+                    Button { clearFilters() } label: { FilterLabel(title: "Reset", height: 28) }.buttonStyle(QuietButtonStyle())
+                }
             }
-            if spacer { Spacer(minLength: 0) }
+        }
+    }
+    private var sortDirectionUp: Bool {
+        if store.query.sort == .releaseOldest { return !store.query.sortReversed }
+        if store.query.sort == .name || store.query.sort == .folder { return !store.query.sortReversed }
+        return store.query.sortReversed
+    }
+    private var contextRibbon: some View {
+        let categories = store.categoryOptions.filter { $0.key != "__uncategorized" || store.query.categories.contains("__uncategorized") }
+        let quickCats = Array(categories.prefix(12))
+        let quickArtists = artistView ? [] : Array(store.scopeArtists.filter { store.artistIndex.isLead($0.name) }.prefix(6))
+        return Group {
+            if !store.categoryOptions.isEmpty || !quickArtists.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        Button { categoriesOpen.toggle() } label: {
+                            FilterLabel(title: store.query.categories.isEmpty ? "Categories" : FilmQuery.categoryLabel(store.query.categories, options: store.categoryOptions), symbol: store.query.categories.isEmpty ? "tag" : "tag.fill", active: !store.query.categories.isEmpty, menu: true, height: 26)
+                        }.buttonStyle(QuietButtonStyle()).popover(isPresented: $categoriesOpen, arrowEdge: .bottom) { categoryPicker.presentationBackground(raised) }.onChange(of: categoriesOpen) { _, open in if !open { categorySearch = "" } }
+                        if store.query.categories.count >= 2 {
+                            Button { store.query.matchAllCategories.toggle() } label: {
+                                Text(store.query.matchAllCategories ? "Match All" : "Match Any")
+                                    .font(.system(size: 11.5, weight: .semibold)).foregroundStyle(accent)
+                                    .padding(.horizontal, 8).frame(height: 26)
+                                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(accent.opacity(0.14)))
+                            }.buttonStyle(QuietButtonStyle(radius: 6)).help("Switch between matching all selected categories or any selected category")
+                        }
+                        ForEach(quickCats, id: \.key) { option in
+                            let on = store.query.categories.contains(option.key)
+                            Button { store.toggleCategory(option.key) } label: {
+                                HStack(spacing: 5) {
+                                    Text(option.name).lineLimit(1)
+                                    Text("\(option.count)").font(.system(size: 11)).foregroundStyle(on ? accent.opacity(0.8) : .secondary).monospacedDigit()
+                                }
+                                .font(.system(size: 12, weight: on ? .semibold : .medium))
+                                .foregroundStyle(on ? accent : .primary.opacity(0.85))
+                                .padding(.horizontal, 9).frame(height: 26)
+                                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(on ? accent.opacity(0.16) : Color.white.opacity(0.05)))
+                                .contentShape(Rectangle())
+                            }.buttonStyle(QuietButtonStyle(radius: 6))
+                        }
+                        ForEach(quickArtists, id: \.name) { item in
+                            let on = store.query.artist == item.name
+                            Button { store.setInlineArtist(item.name) } label: {
+                                HStack(spacing: 6) {
+                                    ArtistPortrait(name: item.name, path: store.artistPhotos[item.name], initialsSize: 7).frame(width: 17, height: 17).clipShape(Circle())
+                                    Text(item.name).lineLimit(1)
+                                }
+                                .font(.system(size: 12, weight: on ? .semibold : .medium))
+                                .foregroundStyle(on ? accent : .primary.opacity(0.88))
+                                .padding(.leading, 5).padding(.trailing, 9).frame(height: 26)
+                                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(on ? accent.opacity(0.16) : Color.white.opacity(0.05)))
+                                .contentShape(Rectangle())
+                            }.buttonStyle(QuietButtonStyle(radius: 6))
+                        }
+                    }
+                }
+            }
         }
     }
     private var sortPicker: some View {
         VStack(alignment: .leading, spacing: 2) {
             ForEach(Sort.available(for: store.filtered, keeping: store.query.sort)) { sort in
-                Button { store.query.sort = sort; sortOpen = false } label: {
+                Button {
+                    if sort == .shuffle { store.shuffleGrid() }
+                    else { store.query.sort = sort; store.query.sortReversed = false }
+                    sortOpen = false
+                } label: {
                     HStack(spacing: 8) { Image(systemName: "checkmark").font(.system(size: 12, weight: .semibold)).frame(width: 14).opacity(store.query.sort == sort ? 1 : 0); Text(sort.rawValue); Spacer() }
                         .foregroundStyle(store.query.sort == sort ? accent : .primary)
                         .padding(.horizontal, 8).frame(height: 28).contentShape(Rectangle())
@@ -391,23 +629,109 @@ struct RootView: View {
             }
         }.padding(8).frame(width: 220)
     }
+    private var inlineArtistPicker: some View {
+        let list = store.scopeArtists.filter { inlineArtistSearch.isEmpty || $0.name.localizedStandardContains(inlineArtistSearch) }
+        return VStack(alignment: .leading, spacing: 10) {
+            SearchField(prompt: "Search actresses", text: $inlineArtistSearch)
+            HStack { Text("Actresses").font(.headline); Spacer(); Button { store.query.artist = ""; artistPickerOpen = false } label: { FilterLabel(title: "Clear") }.buttonStyle(QuietButtonStyle()).disabled(store.query.artist.isEmpty) }
+            FittedScrollView(maxHeight: 320) {
+                VStack(alignment: .leading, spacing: 2) {
+                    if list.isEmpty { Text("No matching actresses").foregroundStyle(.secondary).padding(8) }
+                    ForEach(list, id: \.name) { item in
+                        let on = store.query.artist == item.name
+                        Button { store.setInlineArtist(item.name); artistPickerOpen = false } label: {
+                            HStack(spacing: 8) {
+                                ArtistPortrait(name: item.name, path: store.artistPhotos[item.name], initialsSize: 9).frame(width: 22, height: 22).clipShape(Circle())
+                                Text(item.name).lineLimit(1).foregroundStyle(on ? accent : .primary)
+                                if store.artistMarks[item.name] == true { Image(systemName: "heart.fill").font(.system(size: 10)).foregroundStyle(accent) }
+                                Spacer(minLength: 8)
+                                Text("\(item.count)").font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit()
+                            }.padding(.horizontal, 8).frame(height: 30).contentShape(Rectangle())
+                        }.buttonStyle(QuietButtonStyle())
+                    }
+                }
+            }
+        }.padding(14).frame(width: 300)
+    }
+    private var studioPicker: some View {
+        let list = store.studioOptions.filter { studioSearch.isEmpty || $0.name.localizedStandardContains(studioSearch) }
+        return VStack(alignment: .leading, spacing: 10) {
+            SearchField(prompt: "Search studios", text: $studioSearch)
+            HStack { Text("Studios").font(.headline); Spacer(); Button { store.query.studio = ""; studioPickerOpen = false } label: { FilterLabel(title: "Clear") }.buttonStyle(QuietButtonStyle()).disabled(store.query.studio.isEmpty) }
+            FittedScrollView(maxHeight: 300) {
+                VStack(alignment: .leading, spacing: 2) {
+                    if list.isEmpty { Text("No matching studios").foregroundStyle(.secondary).padding(8) }
+                    ForEach(list, id: \.name) { item in
+                        let on = store.query.studio.caseInsensitiveCompare(item.name) == .orderedSame
+                        Button { store.query.studio = on ? "" : item.name; studioPickerOpen = false } label: {
+                            PickerRow(title: item.name, count: item.count, selected: on)
+                        }.buttonStyle(QuietButtonStyle())
+                    }
+                }
+            }
+        }.padding(14).frame(width: 290)
+    }
+    private var moreFiltersPicker: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Duration").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(DurationFilter.allCases) { option in
+                        let on = store.query.duration == option
+                        Button { store.query.duration = option } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).frame(width: 14).opacity(on ? 1 : 0)
+                                Text(option.rawValue)
+                                Spacer()
+                            }.foregroundStyle(on ? accent : .primary).padding(.horizontal, 8).frame(height: 28).contentShape(Rectangle())
+                        }.buttonStyle(QuietButtonStyle())
+                    }
+                }
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Attributes").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary).padding(.bottom, 4)
+                Button { store.query.onlySubtitled.toggle() } label: {
+                    PickerRow(title: "English Subtitles (CC)", count: store.subtitledCount, selected: store.query.onlySubtitled, multiple: true)
+                }.buttonStyle(QuietButtonStyle())
+                Button { store.query.onlySeries.toggle() } label: {
+                    PickerRow(title: "Part of a Series", count: store.seriesCount, selected: store.query.onlySeries, multiple: true)
+                }.buttonStyle(QuietButtonStyle())
+                if !store.query.folder.isEmpty {
+                    Button { store.query.list = store.query.list == .unwatched ? .all : .unwatched } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: store.query.list == .unwatched ? "checkmark.square.fill" : "square").font(.system(size: 12, weight: .semibold)).foregroundStyle(store.query.list == .unwatched ? accent : .secondary).frame(width: 14)
+                            Text("Unwatched Only").foregroundStyle(store.query.list == .unwatched ? accent : .primary)
+                            Spacer()
+                        }.padding(.horizontal, 8).frame(height: 28).contentShape(Rectangle())
+                    }.buttonStyle(QuietButtonStyle())
+                }
+            }
+        }.padding(14).frame(width: 260)
+    }
     private var categoryPicker: some View {
         VStack(alignment: .leading, spacing: 10) {
             SearchField(prompt: "Search categories", text: $categorySearch)
-            HStack { Text("Categories").font(.headline); Spacer(); Button { store.query.categories = [] } label: { FilterLabel(title: "Clear") }.buttonStyle(QuietButtonStyle()).disabled(store.query.categories.isEmpty) }
+            HStack {
+                Text("Categories").font(.headline)
+                Spacer()
+                Button { store.query.matchAllCategories.toggle() } label: {
+                    FilterLabel(title: store.query.matchAllCategories ? "Match All" : "Match Any", active: store.query.categories.count >= 2, height: 24)
+                }.buttonStyle(QuietButtonStyle())
+                Button { store.query.categories = [] } label: { FilterLabel(title: "Clear", height: 24) }.buttonStyle(QuietButtonStyle()).disabled(store.query.categories.isEmpty)
+            }
             FittedScrollView(maxHeight: 300) {
                 VStack(alignment: .leading, spacing: 2) {
                     let options = store.categoryOptions.filter { categorySearch.isEmpty || $0.name.localizedStandardContains(categorySearch) }
                     if options.isEmpty { Text(categorySearch.isEmpty ? "No categories" : "No matching categories").foregroundStyle(.secondary).padding(8) }
                     ForEach(options, id: \.key) { option in
                         let on = store.query.categories.contains(option.key)
-                        Button { if on { store.query.categories.remove(option.key) } else { store.query.categories.insert(option.key) } } label: {
+                        Button { store.toggleCategory(option.key) } label: {
                             PickerRow(title: option.name, count: option.count, selected: on, multiple: true)
                         }.buttonStyle(QuietButtonStyle()).accessibilityAddTraits(on ? .isSelected : [])
                     }
                 }
             }
-        }.padding(14).frame(width: 300)
+        }.padding(14).frame(width: 310)
     }
     private var subfolderPicker: some View {
         let root = store.query.folder, current = store.query.subfolder
@@ -447,25 +771,26 @@ struct RootView: View {
         }.padding(14).frame(width: 330)
     }
     private var artistBrowser: some View {
-        let visible = store.artistIndex.visible(store.artistSearch)
+        let visible = visibleArtists
         return Group {
             if visible.isEmpty {
                 ContentUnavailableView {
-                    Label(store.artistSearch.isEmpty ? "No artists yet" : "No matching artists", systemImage: store.artistSearch.isEmpty ? "person.2" : "magnifyingglass")
+                    Label(store.artistSearch.isEmpty ? (store.artistFilter == .favorites ? "No favorite artists yet" : "No artists yet") : "No matching artists", systemImage: store.artistSearch.isEmpty ? (store.artistFilter == .favorites ? "heart" : "person.2") : "magnifyingglass")
                 } actions: {
                     if !store.artistSearch.isEmpty { Button { store.artistSearch = "" } label: { FilterLabel(title: "Clear Search") }.buttonStyle(QuietButtonStyle()) }
+                    else if store.artistFilter == .favorites { Button { store.artistFilter = .lead } label: { FilterLabel(title: "Show Lead Artists") }.buttonStyle(QuietButtonStyle()) }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity).padding(.bottom, 60)
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 128, maximum: 168), spacing: 18)], alignment: .leading, spacing: 20) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 138, maximum: 176), spacing: 18)], alignment: .leading, spacing: 20) {
                             ForEach(Array(visible.enumerated()), id: \.element) { index, artist in
-                                ArtistTile(name: artist, path: store.artistPhotos[artist], films: store.artistIndex.counts[artist, default: 0], highlighted: artistsFocused && artistCursor == index) { store.chooseArtist(artist) }.id(artist)
+                                ArtistTile(name: artist, path: store.artistPhotos[artist], films: store.artistIndex.counts[artist, default: 0], favorite: store.artistMarks[artist] == true, highlighted: artistsFocused && artistCursor == index, open: { store.chooseArtist(artist) }, toggleFavorite: { store.toggleArtistFavorite(artist) }).id(artist)
                             }
                         }.padding(.horizontal, 24).padding(.top, 14).padding(.bottom, 24)
                     }
                     .mask(VStack(spacing: 0) { LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 8); Color.black })
-                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { artistColumns = max(1, Int(($0 - 48 + 18) / (128 + 18))) }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { artistColumns = max(1, Int(($0 - 48 + 18) / (138 + 18))) }
                     .keyFocus($artistsFocused)
                     .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .return, .space]) { press in
                         let current = artistCursor ?? visible.firstIndex(of: store.lastArtist) ?? 0
@@ -478,6 +803,7 @@ struct RootView: View {
                         return .handled
                     }
                     .onChange(of: store.artistSearch) { _, _ in artistCursor = nil }
+                    .onChange(of: store.artistFilter) { _, _ in artistCursor = nil }
                     .onAppear { artistCursor = visible.firstIndex(of: store.lastArtist); proxy.scrollTo(store.lastArtist, anchor: .center); if artistCursor != nil { artistsFocused = true } }
                 }
             }
@@ -600,10 +926,16 @@ struct QuickLook: View {
     @AppStorage("previewUnmutedVolume") private var unmutedVolume: Double = 0.4
     @FocusState private var previewFocused: Bool
     @State private var detailsHeight: CGFloat = 0
+    @State private var playlistsOpen = false
+    @State private var newPlaylistName = ""
+    @State private var editing = false
+    @State private var inspectedFrame: CGImage?
     private var width: CGFloat { max(640, min(1080, (bounds.width > 0 ? bounds.width : 1200) - 64)) }
     private var previewWidth: CGFloat { ((width - 48 - 24) * 0.57).rounded() }
     private var maxHeight: CGFloat { max(400, (bounds.height > 0 ? bounds.height : 800) - 56) }
     private var resumeAt: Double { ResumePosition.validStart(store.positions[movie.id]) }
+    private var seriesParts: [Movie] { store.movies.seriesList(of: movie) }
+    private var relatedMovies: [Movie] { store.movies.related(to: movie) }
     var body: some View {
         HStack(alignment: .top, spacing: 24) {
             previewColumn
@@ -613,7 +945,7 @@ struct QuickLook: View {
             }.scrollBounceBehavior(.basedOnSize)
         }
         .padding(24)
-        .frame(width: width, height: min(maxHeight, max(previewWidth * 9 / 16 + 48, detailsHeight) + 48))
+        .frame(width: width, height: min(maxHeight, max(previewWidth * 9 / 16 + 150, detailsHeight) + 48))
         .overlay(alignment: .topTrailing) {
             Button { dismiss() } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).foregroundStyle(.secondary).frame(width: 28, height: 28).background(Circle().fill(Color.white.opacity(0.08))).contentShape(Circle()) }
                 .buttonStyle(QuietButtonStyle(circle: true)).keyboardShortcut(.cancelAction).help("Close (Esc)").padding(.top, 20).padding(.trailing, 18)
@@ -624,18 +956,24 @@ struct QuickLook: View {
         .onDisappear { preview.stop() }
         .onChange(of: volume) { _, v in preview.volume = Float(v); preview.player?.volume = Float(v) }
         .onKeyPress("m") { if volume == 0 { volume = unmutedVolume } else { unmutedVolume = volume; volume = 0 }; return .handled }
-        .onKeyPress(.leftArrow) { preview.load(movie, moment: preview.moment - 1); return .handled }
-        .onKeyPress(.rightArrow) { preview.load(movie, moment: preview.moment + 1); return .handled }
-        .onKeyPress(.space) { preview.toggle(); return .handled }
+        .onKeyPress(.leftArrow) { inspectedFrame = nil; preview.load(movie, moment: preview.moment - 1); return .handled }
+        .onKeyPress(.rightArrow) { inspectedFrame = nil; preview.load(movie, moment: preview.moment + 1); return .handled }
+        .onKeyPress(.space) { inspectedFrame = nil; preview.toggle(); return .handled }
         .onKeyPress("r") { guard store.picking, store.canPick else { return .ignored }; store.pick(); return .handled }
+        .sheet(isPresented: $editing) {
+            MetadataEditorSheet(movie: movie).environmentObject(store)
+        }
     }
     private var previewColumn: some View {
             VStack(spacing: 10) {
                 ZStack {
                     Cover(path: movie.thumbnail)
-                    if let player = preview.player { NativePlayer(player: player).opacity(preview.loading ? 0 : 1) }
-                    if preview.loading { ProgressView().controlSize(.regular).padding(12).background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 10, style: .continuous)) }
-                    if let error = preview.error {
+                    if let player = preview.player, inspectedFrame == nil { NativePlayer(player: player).opacity(preview.loading ? 0 : 1) }
+                    if let inspectedFrame {
+                        Image(decorative: inspectedFrame, scale: 1).resizable().aspectRatio(contentMode: .fill)
+                    }
+                    if preview.loading && inspectedFrame == nil { ProgressView().controlSize(.regular).padding(12).background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 10, style: .continuous)) }
+                    if let error = preview.error, inspectedFrame == nil {
                         VStack(spacing: 10) { Text(error).multilineTextAlignment(.center); Button("Try Again") { preview.load(movie, moment: preview.moment) }.buttonStyle(PrimaryButtonStyle()) }
                             .padding(16).background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
@@ -643,17 +981,21 @@ struct QuickLook: View {
                 .aspectRatio(16/9, contentMode: .fit).background(Color.black).clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .animation(.easeOut(duration: 0.2), value: preview.loading)
                 HStack(spacing: 12) {
-                    Button { preview.toggle() } label: {
-                        Image(systemName: preview.ended ? "arrow.counterclockwise" : preview.playing && !preview.loading ? "pause.fill" : "play.fill").font(.system(size: 14, weight: .semibold)).frame(width: 32, height: 32).contentShape(Rectangle())
+                    Button { inspectedFrame = nil; preview.toggle() } label: {
+                        Image(systemName: preview.ended ? "arrow.counterclockwise" : preview.playing && !preview.loading && inspectedFrame == nil ? "pause.fill" : "play.fill").font(.system(size: 14, weight: .semibold)).frame(width: 32, height: 32).contentShape(Rectangle())
                     }.buttonStyle(QuietButtonStyle()).disabled(preview.player == nil || preview.loading).padding(.leading, -7).help(preview.ended ? "Replay (Space)" : preview.playing ? "Pause (Space)" : "Play (Space)")
                     if let duration = movie.duration, duration > 0 {
-                        MomentLine(duration: duration, active: preview.moment) { preview.load(movie, moment: $0) }
+                        MomentLine(duration: duration, active: preview.moment) { inspectedFrame = nil; preview.load(movie, moment: $0) }
                     } else { Spacer(minLength: 0) }
                     HStack(spacing: 6) {
                         Button { if volume == 0 { volume = unmutedVolume } else { unmutedVolume = volume; volume = 0 } } label: { Image(systemName: volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill").font(.system(size: 12)).frame(width: 32, height: 32).contentShape(Rectangle()) }
                             .buttonStyle(QuietButtonStyle()).foregroundStyle(.secondary).help(volume == 0 ? "Unmute (M)" : "Mute (M)")
                         Slider(value: $volume, in: 0...1).frame(width: 80).controlSize(.small)
                     }
+                }
+                StoryboardStrip(movieID: movie.id, duration: movie.duration) { frame in
+                    if frame != nil { preview.player?.pause() }
+                    inspectedFrame = frame
                 }
             }.frame(width: previewWidth)
     }
@@ -685,6 +1027,9 @@ struct QuickLook: View {
                 Text(description).font(.system(size: 13)).lineSpacing(4).foregroundStyle(.primary.opacity(0.88)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 16, verticalSpacing: 8) {
+                if let prev = store.movies.prevPart(of: movie) {
+                    GridRow { label("Previous"); LinkButton(title: prev.displayTitle, help: "Show \(prev.displayTitle)") { store.open(prev) } }
+                }
                 if let next = store.movies.nextPart(of: movie) {
                     GridRow { label("Next part"); LinkButton(title: next.displayTitle, help: "Show \(next.displayTitle)") { store.open(next) } }
                 }
@@ -720,6 +1065,57 @@ struct QuickLook: View {
                     GridRow { label("Released"); Text((try? Date(date, strategy: Date.ISO8601FormatStyle(timeZone: .current).year().month().day()))?.formatted(date: .long, time: .omitted) ?? date) }
                 }
             }.font(.system(size: 13))
+            if seriesParts.count > 1 {
+                VStack(alignment: .leading, spacing: 8) {
+                    let currentIdx = (seriesParts.firstIndex(where: { $0.id == movie.id }) ?? 0) + 1
+                    Text("Series, Part \(currentIdx) of \(seriesParts.count)").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(seriesParts.enumerated()), id: \.element.id) { index, part in
+                            let current = part.id == movie.id
+                            let watched = store.marks[part.id]?.watched == true
+                            let pos = store.positions[part.id]
+                            let progress = pos.map { ResumePosition.validStart($0) > 0 ? $0.fraction : 0 } ?? 0
+                            Button { if !current { store.open(part) } } label: {
+                                HStack(spacing: 8) {
+                                    Text("\(index + 1)").font(.system(size: 11.5, weight: .semibold).monospacedDigit()).foregroundStyle(current ? accent : .secondary).frame(width: 18, alignment: .trailing)
+                                    Text(part.displayTitle).font(.system(size: 12.5, weight: current ? .semibold : .regular)).foregroundStyle(current ? accent : .primary).lineLimit(1).truncationMode(.tail)
+                                    Spacer(minLength: 6)
+                                    if progress > 0 && !watched {
+                                        Capsule().fill(Color.white.opacity(0.16)).frame(width: 32, height: 3)
+                                            .overlay(alignment: .leading) { Capsule().fill(accent).frame(width: max(4, 32 * progress), height: 3) }
+                                    }
+                                    if watched {
+                                        Image(systemName: "checkmark").font(.system(size: 10.5, weight: .bold)).foregroundStyle(accent)
+                                    }
+                                    if !part.minutes.isEmpty {
+                                        Text(part.minutes).font(.system(size: 11.5).monospacedDigit()).foregroundStyle(.secondary)
+                                    }
+                                }
+                                .padding(.horizontal, 8).frame(height: 28)
+                                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(current ? accent.opacity(0.14) : Color.white.opacity(0.03)))
+                                .contentShape(Rectangle())
+                            }.buttonStyle(QuietButtonStyle(radius: 6)).disabled(current)
+                        }
+                    }
+                }
+            }
+            if !relatedMovies.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("More Like This").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 10) {
+                            ForEach(relatedMovies) { related in
+                                Button { store.open(related) } label: {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Cover(path: related.thumbnail).frame(width: 124, height: 70).clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                        Text(related.displayTitle).font(.system(size: 11.5, weight: .medium)).foregroundStyle(.primary).lineLimit(1).truncationMode(.tail)
+                                    }.frame(width: 124, alignment: .leading).contentShape(Rectangle())
+                                }.buttonStyle(QuietButtonStyle(radius: 6))
+                            }
+                        }
+                    }
+                }
+            }
             DisclosureGroup("File Info") {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(movie.relativePath).textSelection(.enabled)
@@ -749,6 +1145,58 @@ struct QuickLook: View {
         markButton("Favorite", "heart", \.favorite, compact: compact)
         markButton("Watch Later", "clock", \.watchLater, compact: compact)
         markButton("Watched", "checkmark.circle", \.watched, compact: compact)
+        let inCount = store.sortedPlaylists.filter { $0.items.contains(movie.id) }.count
+        Button { playlistsOpen.toggle() } label: {
+            HStack(spacing: 6) {
+                Image(systemName: inCount > 0 ? "music.note.list" : "text.badge.plus").font(.system(size: 13, weight: .medium))
+                if !compact { Text(inCount > 0 ? "Playlists (\(inCount))" : "Playlist") }
+            }
+            .font(.system(size: 13, weight: .medium)).foregroundStyle(inCount > 0 ? accent : .primary)
+            .padding(.horizontal, 8).frame(height: 30).contentShape(Rectangle())
+        }.buttonStyle(QuietButtonStyle()).help("Add or remove from playlists")
+            .popover(isPresented: $playlistsOpen, arrowEdge: .bottom) { playlistPopover.presentationBackground(raised) }
+        Button { editing = true } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "pencil").font(.system(size: 13, weight: .medium))
+                if !compact { Text("Edit") }
+            }
+            .font(.system(size: 13, weight: .medium)).foregroundStyle(.primary)
+            .padding(.horizontal, 8).frame(height: 30).contentShape(Rectangle())
+        }.buttonStyle(QuietButtonStyle()).help("Edit metadata and cover")
+    }
+    private var playlistPopover: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Playlists").font(.headline)
+            if store.sortedPlaylists.isEmpty {
+                Text("No playlists yet").font(.caption).foregroundStyle(.secondary)
+            } else {
+                FittedScrollView(maxHeight: 220) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(store.sortedPlaylists) { playlist in
+                            let on = playlist.items.contains(movie.id)
+                            Button { store.toggleMovie(movie.id, inPlaylist: playlist.id) } label: {
+                                PickerRow(title: playlist.name, count: store.playlistCount(playlist.id), selected: on, multiple: true)
+                            }.buttonStyle(QuietButtonStyle())
+                        }
+                    }
+                }
+            }
+            HStack(spacing: 6) {
+                TextField("New playlist", text: $newPlaylistName).textFieldStyle(.plain)
+                    .font(.system(size: 13)).padding(.horizontal, 8).frame(height: 28)
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.white.opacity(0.07)))
+                    .onSubmit { createPlaylistWithMovie() }
+                Button("Add") { createPlaylistWithMovie() }
+                    .buttonStyle(QuietButtonStyle())
+                    .disabled(newPlaylistName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }.padding(14).frame(width: 260)
+    }
+    private func createPlaylistWithMovie() {
+        let name = newPlaylistName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        store.createPlaylist(name: name, initialMovieID: movie.id)
+        newPlaylistName = ""
     }
     private func markButton(_ label: String, _ symbol: String, _ key: WritableKeyPath<Mark, Bool>, compact: Bool) -> some View {
         let active = (store.marks[movie.id] ?? Mark())[keyPath: key]
@@ -800,24 +1248,38 @@ struct ArtistTile: View {
     let name: String
     let path: String?
     let films: Int
+    var favorite = false
     var highlighted = false
     let open: () -> Void
+    let toggleFavorite: () -> Void
     @State private var hovering = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
-        Button(action: open) {
-            VStack(alignment: .leading, spacing: 6) {
-                ArtistPortrait(name: name, path: path).aspectRatio(1, contentMode: .fit).clipShape(Circle()).drawingGroup()
-                    .overlay { Circle().strokeBorder(Color.white.opacity(hovering ? 0.3 : 0.06), lineWidth: 1) }
-                    .overlay { if highlighted { Circle().strokeBorder(accent, lineWidth: 2).padding(-5) } }
-                    .shadow(color: .black.opacity(hovering ? 0.55 : 0), radius: 14, y: 12)
-                    .scaleEffect(hovering && !reduceMotion ? 1.03 : 1).animation(.easeOut(duration: 0.14), value: hovering)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(name).font(.system(size: 13, weight: .semibold)).foregroundStyle(highlighted ? accent : .primary).lineLimit(1)
-                    Text(films == 1 ? "1 film" : "\(films) films").font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit()
-                }
-            }.contentShape(Rectangle())
-        }.buttonStyle(ArtistTileStyle()).focusable(false).onHover { hovering = $0 }.help("Show films by \(name)")
+        ZStack(alignment: .topTrailing) {
+            Button(action: open) {
+                VStack(alignment: .leading, spacing: 6) {
+                    ArtistPortrait(name: name, path: path).aspectRatio(1, contentMode: .fit).clipShape(Circle()).drawingGroup()
+                        .overlay { Circle().strokeBorder(Color.white.opacity(hovering ? 0.3 : 0.06), lineWidth: 1) }
+                        .overlay { if highlighted { Circle().strokeBorder(accent, lineWidth: 2).padding(-5) } }
+                        .shadow(color: .black.opacity(hovering ? 0.55 : 0), radius: 14, y: 12)
+                        .scaleEffect(hovering && !reduceMotion ? 1.03 : 1).animation(.easeOut(duration: 0.14), value: hovering)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(name).font(.system(size: 13, weight: .semibold)).foregroundStyle(highlighted ? accent : .primary).lineLimit(1)
+                        Text(films == 1 ? "1 film" : "\(films) films").font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit()
+                    }
+                }.contentShape(Rectangle())
+            }.buttonStyle(ArtistTileStyle()).focusable(false).help("Show films by \(name)")
+            if favorite || hovering {
+                Button(action: toggleFavorite) {
+                    Image(systemName: favorite ? "heart.fill" : "heart")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(favorite ? accent : .white)
+                        .frame(width: 26, height: 26)
+                        .background(Circle().fill(Color.black.opacity(0.72)))
+                        .contentShape(Circle())
+                }.buttonStyle(QuietButtonStyle(circle: true)).padding(4).help(favorite ? "Remove \(name) from favorite artists" : "Favorite \(name)")
+            }
+        }.onHover { hovering = $0 }
     }
 }
 
@@ -846,10 +1308,22 @@ struct PickerRow: View {
     }
 }
 
+struct SidebarSectionHeader: View {
+    let title: String
+    var body: some View {
+        Text(title.uppercased())
+            .font(.system(size: 10.5, weight: .semibold))
+            .tracking(0.6)
+            .foregroundStyle(.secondary.opacity(0.75))
+            .padding(.leading, 8).padding(.bottom, 4)
+    }
+}
+
 struct SidebarRow: View {
     let title: String
     let symbol: String
     var count: Int? = nil
+    var accentCount = false
     let selected: Bool
     let action: () -> Void
     var body: some View {
@@ -857,18 +1331,89 @@ struct SidebarRow: View {
     }
     private var row: some View {
         Button(action: action) {
-            HStack(spacing: 8) {
-                Image(systemName: selected ? symbol + ".fill" : symbol).frame(width: 18).foregroundStyle(selected ? accent : .secondary)
-                Text(title).fontWeight(selected ? .semibold : .regular).lineLimit(1)
+            HStack(spacing: 9) {
+                Image(systemName: selected ? symbol + ".fill" : symbol)
+                    .font(.system(size: 13.5, weight: selected ? .semibold : .regular))
+                    .frame(width: 18)
+                    .foregroundStyle(selected ? accent : .secondary)
+                Text(title)
+                    .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                    .lineLimit(1)
                 Spacer(minLength: 4)
-                if let count { Text("\(count)").font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit() }
+                if let count {
+                    Text("\(count)")
+                        .font(.system(size: 11.5, weight: accentCount || selected ? .semibold : .regular))
+                        .foregroundStyle(selected ? accent : accentCount ? accent : .secondary.opacity(0.8))
+                        .monospacedDigit()
+                        .padding(.horizontal, accentCount && !selected ? 6 : 0)
+                        .padding(.vertical, accentCount && !selected ? 1.5 : 0)
+                        .background {
+                            if accentCount && !selected {
+                                Capsule().fill(accent.opacity(0.15))
+                            }
+                        }
+                }
             }
-            .padding(.horizontal, 8).frame(height: 30)
-            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(selected ? accent.opacity(0.15) : .clear))
+            .padding(.horizontal, 9).frame(height: 31)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(selected ? accent.opacity(0.14) : .clear))
+            .overlay(alignment: .leading) {
+                if selected {
+                    Capsule().fill(accent).frame(width: 3, height: 16).padding(.leading, 1)
+                }
+            }
             .contentShape(Rectangle())
         }
-        .buttonStyle(QuietButtonStyle(radius: 6))
-        .foregroundStyle(selected ? accent : .primary)
+        .buttonStyle(QuietButtonStyle(radius: 7))
+        .foregroundStyle(selected ? accent : .primary.opacity(0.92))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+struct SidebarCollectionRow: View {
+    let title: String
+    let count: Int
+    let preview: FolderPreview?
+    let selected: Bool
+    let action: () -> Void
+    var body: some View {
+        if selected { row } else { row.focusable(false) }
+    }
+    private var row: some View {
+        let badge = preview ?? FolderPreview(monogram: FolderPreview.monogram(for: title), hue: 0.6, muted: true, solo: false)
+        let bg: Color = selected ? accent.opacity(0.24) : badge.muted ? Color.white.opacity(0.08) : Color(hue: badge.hue, saturation: 0.55, brightness: 0.72).opacity(0.2)
+        let fg: Color = selected ? accent : badge.muted ? Color.white.opacity(0.65) : Color(hue: badge.hue, saturation: 0.42, brightness: 0.9)
+        return Button(action: action) {
+            HStack(spacing: 9) {
+                Text(badge.monogram)
+                    .font(.system(size: 9.5, weight: .bold))
+                    .tracking(-0.3)
+                    .foregroundStyle(fg)
+                    .frame(width: 20, height: 20)
+                    .background {
+                        if badge.solo { Circle().fill(bg) }
+                        else { RoundedRectangle(cornerRadius: 5, style: .continuous).fill(bg) }
+                    }
+                Text(title)
+                    .font(.system(size: 13, weight: selected ? .semibold : .medium))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 4)
+                Text("\(count)")
+                    .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? accent : .secondary.opacity(0.8))
+                    .monospacedDigit()
+            }
+            .padding(.horizontal, 9).frame(height: 31)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(selected ? accent.opacity(0.14) : .clear))
+            .overlay(alignment: .leading) {
+                if selected {
+                    Capsule().fill(accent).frame(width: 3, height: 16).padding(.leading, 1)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(QuietButtonStyle(radius: 7))
+        .foregroundStyle(selected ? accent : .primary.opacity(0.92))
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
@@ -1134,5 +1679,256 @@ struct MomentLine: View {
                 }
             }
         }.frame(height: 36).padding(.horizontal, 4)
+    }
+}
+
+struct StoryboardStrip: View {
+    let movieID: String
+    let duration: Double?
+    let onInspect: (CGImage?) -> Void
+    @State private var tiles: [CGImage] = []
+    @State private var selectedIndex: Int?
+    var body: some View {
+        Group {
+            if !tiles.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(Array(tiles.enumerated()), id: \.offset) { index, tile in
+                            let on = selectedIndex == index
+                            Button {
+                                if on { selectedIndex = nil; onInspect(nil) }
+                                else { selectedIndex = index; onInspect(tile) }
+                            } label: {
+                                VStack(spacing: 3) {
+                                    Image(decorative: tile, scale: 1).resizable().aspectRatio(contentMode: .fill)
+                                        .frame(width: 96, height: 54).clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                        .overlay { RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(on ? accent : Color.white.opacity(0.08), lineWidth: on ? 1.5 : 1) }
+                                    Text(timestamp(SpriteSheet.seconds(for: duration, index: index)))
+                                        .font(.system(size: 10.5, weight: on ? .semibold : .regular).monospacedDigit())
+                                        .foregroundStyle(on ? accent : .secondary)
+                                }.contentShape(Rectangle())
+                            }.buttonStyle(QuietButtonStyle(radius: 6))
+                        }
+                    }.padding(.vertical, 2)
+                }.frame(height: 76)
+            }
+        }
+        .task(id: movieID) {
+            tiles = []; selectedIndex = nil
+            guard let sprite = try? await Sprites.shared.image(movieID) else { return }
+            let tileW = sprite.width / SpriteSheet.cols
+            let tileH = sprite.height / SpriteSheet.rows
+            guard tileW > 0, tileH > 0 else { return }
+            var sliced: [CGImage] = []
+            for i in 0..<SpriteSheet.count {
+                let col = i % SpriteSheet.cols
+                let row = i / SpriteSheet.cols
+                if let crop = sprite.cropping(to: CGRect(x: col * tileW, y: row * tileH, width: tileW, height: tileH)) {
+                    sliced.append(crop)
+                }
+            }
+            guard !Task.isCancelled else { return }
+            tiles = sliced
+        }
+    }
+}
+
+struct MetadataEditorSheet: View {
+    let movie: Movie
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+    @State private var title: String
+    @State private var studio: String
+    @State private var releaseDate: String
+    @State private var artists: String
+    @State private var categories: String
+    @State private var description: String
+    @State private var series: String
+    @State private var part: String
+    @State private var excludeSeries = false
+    @State private var coverSeconds: Double
+    @State private var tiles: [CGImage] = []
+    @State private var saving = false
+    @State private var savingCover = false
+    @State private var errorMessage: String?
+
+    init(movie: Movie) {
+        self.movie = movie
+        _title = State(initialValue: movie.title)
+        _studio = State(initialValue: movie.studio ?? "")
+        _releaseDate = State(initialValue: movie.releaseDate ?? "")
+        _artists = State(initialValue: (movie.artists ?? []).joined(separator: ", "))
+        _categories = State(initialValue: (movie.categories ?? []).joined(separator: ", "))
+        _description = State(initialValue: movie.description ?? "")
+        _series = State(initialValue: "")
+        _part = State(initialValue: "")
+        _coverSeconds = State(initialValue: Double(SpriteSheet.seconds(for: movie.duration, index: 4)))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Text("Edit Metadata & Cover").font(.title3.bold())
+                Spacer()
+                Button("Cancel") { dismiss() }.buttonStyle(QuietButtonStyle()).keyboardShortcut(.cancelAction)
+                Button(saving ? "Saving…" : "Save") { saveMetadata() }.buttonStyle(PrimaryButtonStyle()).disabled(saving)
+            }
+            if let errorMessage {
+                Text(errorMessage).font(.caption).foregroundStyle(.orange)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    editorField("Title", text: $title, prompt: "Film title")
+                    HStack(spacing: 12) {
+                        editorField("Studio", text: $studio, prompt: "Studio name")
+                        editorField("Release date", text: $releaseDate, prompt: "YYYY-MM-DD")
+                    }
+                    editorField("Artists", text: $artists, prompt: "Comma separated")
+                    editorField("Categories", text: $categories, prompt: "Comma separated")
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Description").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        TextEditor(text: $description)
+                            .font(.system(size: 13))
+                            .scrollContentBackground(.hidden)
+                            .padding(6)
+                            .frame(minHeight: 74, maxHeight: 120)
+                            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.white.opacity(0.07)))
+                    }
+                    HStack(spacing: 12) {
+                        editorField("Series override", text: $series, prompt: "Leave blank to keep automatic")
+                        editorField("Part", text: $part, prompt: "Number").frame(width: 90)
+                    }
+                    Toggle("Exclude from series grouping", isOn: $excludeSeries).font(.system(size: 12.5))
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("Cover Frame").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            Spacer()
+                            if (movie.thumbnail ?? "").hasPrefix("/posters/") {
+                                Button("Reset Cover") { resetCover() }.buttonStyle(QuietButtonStyle()).disabled(savingCover)
+                            }
+                        }
+                        if !tiles.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    ForEach(Array(tiles.enumerated()), id: \.offset) { index, tile in
+                                        let sec = Double(SpriteSheet.seconds(for: movie.duration, index: index))
+                                        let chosen = abs(coverSeconds - sec) < 2
+                                        Button { coverSeconds = sec } label: {
+                                            VStack(spacing: 2) {
+                                                Image(decorative: tile, scale: 1).resizable().aspectRatio(contentMode: .fill)
+                                                    .frame(width: 88, height: 50).clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                                    .overlay { RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(chosen ? accent : Color.white.opacity(0.08), lineWidth: chosen ? 1.5 : 1) }
+                                                Text(timestamp(Int(sec))).font(.system(size: 10).monospacedDigit()).foregroundStyle(chosen ? accent : .secondary)
+                                            }
+                                        }.buttonStyle(QuietButtonStyle(radius: 6))
+                                    }
+                                }
+                            }.frame(height: 68)
+                        }
+                        if let duration = movie.duration, duration > 1 {
+                            HStack(spacing: 10) {
+                                Slider(value: $coverSeconds, in: 0...max(1, duration - 1)).tint(accent)
+                                Text(timestamp(Int(coverSeconds))).font(.system(size: 12).monospacedDigit()).frame(width: 52, alignment: .trailing)
+                                Button(savingCover ? "Updating…" : "Set Cover") { applyCover() }.buttonStyle(QuietButtonStyle()).disabled(savingCover)
+                            }
+                        }
+                    }.padding(.top, 4)
+                }.padding(.trailing, 4)
+            }
+        }
+        .padding(20)
+        .frame(width: 560, height: 590)
+        .background(raised)
+        .preferredColorScheme(.dark)
+        .tint(accent)
+        .task(id: movie.id) {
+            guard let sprite = try? await Sprites.shared.image(movie.id) else { return }
+            let tileW = sprite.width / SpriteSheet.cols
+            let tileH = sprite.height / SpriteSheet.rows
+            guard tileW > 0, tileH > 0 else { return }
+            tiles = (0..<SpriteSheet.count).compactMap { i in
+                sprite.cropping(to: CGRect(x: (i % SpriteSheet.cols) * tileW, y: (i / SpriteSheet.cols) * tileH, width: tileW, height: tileH))
+            }
+        }
+    }
+
+    private func editorField(_ label: String, text: Binding<String>, prompt: String) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(label).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            TextField("", text: text)
+                .textFieldStyle(.plain)
+                .font(.system(size: 13))
+                .padding(.horizontal, 9)
+                .frame(height: 30)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.white.opacity(0.07)))
+                .overlay(alignment: .leading) {
+                    if text.wrappedValue.isEmpty {
+                        Text(prompt).font(.system(size: 13)).foregroundStyle(Color.white.opacity(0.45)).padding(.horizontal, 9).allowsHitTesting(false)
+                    }
+                }
+        }
+    }
+
+    private func splitList(_ raw: String) -> [String] {
+        raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    }
+
+    private func saveMetadata() {
+        saving = true; errorMessage = nil
+        var payload: [String: Any] = [
+            "title": title.trimmingCharacters(in: .whitespacesAndNewlines),
+            "studio": studio.trimmingCharacters(in: .whitespacesAndNewlines),
+            "releaseDate": releaseDate.trimmingCharacters(in: .whitespacesAndNewlines),
+            "artists": splitList(artists),
+            "categories": splitList(categories),
+            "description": description.trimmingCharacters(in: .whitespacesAndNewlines)
+        ]
+        if excludeSeries {
+            payload["series"] = ""
+            payload["part"] = NSNull()
+        } else {
+            let trimmedSeries = series.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedSeries.isEmpty { payload["series"] = trimmedSeries }
+            let trimmedPart = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let num = Int(trimmedPart), num > 0 { payload["part"] = num }
+            else if !trimmedPart.isEmpty { errorMessage = "Part must be a positive number."; saving = false; return }
+        }
+        Task {
+            do {
+                try await store.saveMetadata(for: movie, payload: payload)
+                saving = false
+                dismiss()
+            } catch {
+                saving = false
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func applyCover() {
+        savingCover = true; errorMessage = nil
+        Task {
+            do {
+                try await store.savePoster(for: movie, seconds: coverSeconds)
+                savingCover = false
+            } catch {
+                savingCover = false
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func resetCover() {
+        savingCover = true; errorMessage = nil
+        Task {
+            do {
+                try await store.resetPoster(for: movie)
+                savingCover = false
+            } catch {
+                savingCover = false
+                errorMessage = error.localizedDescription
+            }
+        }
     }
 }

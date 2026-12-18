@@ -35,14 +35,18 @@ import AppKit
                     markCommand(\.watched, "u", modifiers: [.command, .shift])
                 }
                 CommandGroup(before:.toolbar) {
+                    Button("Larger Covers") { store.stepDensity(-1) }.keyboardShortcut("+", modifiers: .command).disabled(store.showArtists || store.phase != .running || store.density == .large)
+                    Button("Smaller Covers") { store.stepDensity(1) }.keyboardShortcut("-", modifiers: .command).disabled(store.showArtists || store.phase != .running || store.density == .compact)
+                    Button("Shuffle Films") { store.shuffleGrid() }.keyboardShortcut("r", modifiers: [.command, .shift]).disabled(store.showArtists || store.phase != .running)
+                    Divider()
                     Menu("Sort By") {
                         ForEach(Sort.available(for: store.filtered, keeping: store.query.sort)) { sort in
-                            Toggle(sort.rawValue, isOn: Binding(get: { store.query.sort == sort }, set: { if $0 { store.query.sort = sort } }))
+                            Toggle(sort.rawValue, isOn: Binding(get: { store.query.sort == sort }, set: { if $0 { if sort == .shuffle { store.shuffleGrid() } else { store.query.sort = sort; store.query.sortReversed = false } } }))
                         }
                     }.disabled(store.showArtists || store.phase != .running)
                     Menu("Categories") {
                         ForEach(store.categoryOptions, id: \.key) { option in
-                            Toggle(option.name, isOn: Binding(get: { store.query.categories.contains(option.key) }, set: { if $0 { store.query.categories.insert(option.key) } else { store.query.categories.remove(option.key) } }))
+                            Toggle(option.name, isOn: Binding(get: { store.query.categories.contains(option.key) }, set: { _ in store.toggleCategory(option.key) }))
                         }
                         Divider()
                         Button("All Categories") { store.query.categories = [] }.disabled(store.query.categories.isEmpty)

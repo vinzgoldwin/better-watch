@@ -15,6 +15,13 @@ export function validateChange(type, id, value) {
     return { seconds: value.seconds, duration: value.duration };
   } else if (type === 'artistMarks') {
     if (typeof value !== 'boolean') throw new Error('Invalid artist favorite');
+  } else if (type === 'playlists') {
+    if (value === null) return null;
+    if (!object(value) || typeof value.name !== 'string') throw new Error('Invalid playlist');
+    const name = value.name.trim();
+    if (!name || name.length > 120) throw new Error('Invalid playlist name');
+    if (!Array.isArray(value.items) || !value.items.every(validID)) throw new Error('Invalid playlist items');
+    return { name, items: [...new Set(value.items)] };
   } else throw new Error('Invalid profile field');
   return value;
 }
@@ -23,16 +30,21 @@ export function validateChange(type, id, value) {
 // transactions so two clients changing different fields never overwrite each other.
 export class SharedProfile extends EventEmitter {
   constructor(path) {
-    super(); this.path = path; this.state = { marks: {}, positions: {}, artistMarks: {} }; this.pending = Promise.resolve();
+    super(); this.path = path; this.state = { marks: {}, positions: {}, artistMarks: {}, playlists: {} }; this.pending = Promise.resolve();
   }
   async load() {
     try {
       const stored = JSON.parse(await readFile(this.path, 'utf8'));
-      for (const type of Object.keys(this.state)) {
+      const loaded = { marks: {}, positions: {}, artistMarks: {}, playlists: {} };
+      for (const type of Object.keys(loaded)) {
+        if (stored[type] === undefined && (type === 'artistMarks' || type === 'playlists')) continue;
         if (!object(stored[type])) throw new Error('Invalid saved profile');
-        for (const [id, value] of Object.entries(stored[type])) validateChange(type, id, value);
+        for (const [id, value] of Object.entries(stored[type])) {
+          const validated = validateChange(type, id, value);
+          if (validated !== null) loaded[type][id] = validated;
+        }
       }
-      this.state = stored;
+      this.state = loaded;
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
   }
   transaction(update) {
@@ -52,6 +64,10 @@ export class SharedProfile extends EventEmitter {
   change(type, id, value) {
     value = validateChange(type, id, value);
     return this.transaction(next => {
+      if (type === 'playlists' && value === null) {
+        delete next.playlists[id];
+        return { type, id, value: null };
+      }
       next[type][id] = type === 'marks' ? { ...next[type][id], ...value } : value;
       return { type, id, value: next[type][id] };
     });
@@ -66,7 +82,9 @@ export class SharedProfile extends EventEmitter {
       for (const [type, entries] of Object.entries(data)) {
         for (const [id, value] of Object.entries(entries)) {
           if (!overwrite && Object.hasOwn(next[type], id)) continue;
-          next[type][id] = value;
+          const validated = validateChange(type, id, value);
+          if (type === 'playlists' && validated === null) delete next.playlists[id];
+          else next[type][id] = validated;
         }
       }
       return { type: 'snapshot', ...next };

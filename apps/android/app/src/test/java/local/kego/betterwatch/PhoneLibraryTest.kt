@@ -47,7 +47,7 @@ class PhoneLibraryTest {
             compose.waitUntil(5000) { compose.onAllNodesWithTag("movie-compatible").fetchSemanticsNodes().isEmpty() }
             compose.onNodeWithTag("movie-film-02").performClick()
             compose.onNodeWithTag("film-next-part").assertTextEquals("Film 03").performClick()
-            compose.onNode(hasText("Film 03") and hasAnyAncestor(isDialog()) and !hasTestTag("film-next-part")).assertExists()
+            compose.onNodeWithTag("film-title").assertTextEquals("Film 03")
             compose.onNodeWithTag("film-next-part").assertTextEquals("Film 04")
             compose.onNodeWithTag("play-film").performClick()
             compose.waitUntil(10_000) { compose.onAllNodesWithContentDescription("Pause").fetchSemanticsNodes().isNotEmpty() }

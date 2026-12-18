@@ -1,7 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="8" fill="#fbf8f1"/>
-  <path d="M16 14h32v36H16z" fill="#fffdf7" stroke="#181715" stroke-width="3"/>
-  <path d="M16 25h32M27 14v36" stroke="#d9d1c4" stroke-width="3"/>
-  <path d="m33 28 10 6-10 6Z" fill="#bd1f1a"/>
-  <path d="M16 14h9v9h-9z" fill="#bd1f1a"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><linearGradient id="ink" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1c1c20"/><stop offset="1" stop-color="#0d0d0f"/></linearGradient></defs><rect width="64" height="64" rx="14" fill="url(#ink)"/><g transform="translate(0 0) scale(0.64)">
+  <defs>
+    <linearGradient id="amber" gradientUnits="userSpaceOnUse" x1="20" y1="20" x2="80" y2="80">
+      <stop offset="0" stop-color="#f8d79c"/>
+      <stop offset=".5" stop-color="#f0be6a"/>
+      <stop offset="1" stop-color="#dc9c48"/>
+    </linearGradient>
+  </defs>
+  <circle cx="50" cy="50" r="30" fill="none" stroke="#2a2a2e" stroke-width="9"/>
+  <path d="M50 20A30 30 0 1 1 21.47 59.27" fill="none" stroke="url(#amber)" stroke-width="9" stroke-linecap="round"/>
+  <path d="M43.5 37.5 62.5 50 43.5 62.5Z" fill="url(#amber)" stroke="url(#amber)" stroke-width="5" stroke-linejoin="round"/>
+</g></svg>

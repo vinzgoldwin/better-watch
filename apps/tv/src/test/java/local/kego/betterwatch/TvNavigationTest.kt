@@ -229,7 +229,7 @@ class TvNavigationTest {
         compose.onNodeWithTag("tv-player-toggle").assertIsFocused()
         key(Key.DirectionLeft)
         compose.onNodeWithTag("tv-player-toggle").assertIsFocused()
-        repeat(3) { key(Key.DirectionRight) }
+        repeat(6) { key(Key.DirectionRight) }
         compose.onNodeWithTag("tv-info").assertIsFocused()
         key(Key.DirectionCenter)
         compose.onNode(hasText("A generated test film.") and hasAnyAncestor(hasTestTag("tv-description"))).assertIsDisplayed()

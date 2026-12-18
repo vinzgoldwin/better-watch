@@ -57,4 +57,43 @@ class LibraryContractTest {
         }
         assertEquals(failures.joinToString("\n"), emptyList<String>(), failures)
     }
+
+    @Test fun cinemaStageFacetsSortingAndLeadArtists() {
+        val shortClip = Movie("s", "Clip", "Solo", "Solo", 540.0, 50.0, 10.0, "2024-01-01", 1080, "", "", listOf("Drama", "Action"), listOf("Lead One", "Co Star"), false, "Solo/c.mp4", "StudioA", "m")
+        val scene = Movie("m", "Scene", "Studio", "Studio", 2400.0, 100.0, 20.0, "2025-02-01", 1080, "", "", listOf("Drama"), listOf("Lead One", "Co Star"), true, "Studio/m.mp4", "StudioB", "")
+        val feature = Movie("f", "Feature", "Studio", "Studio", 7200.0, 300.0, 30.0, "2023-05-01", 1080, "", "", listOf("Drama", "Action"), listOf("Lead Two", "Co Star"), true, "Studio/f.mp4", "StudioB", "")
+        val catalog = listOf(shortClip, scene, feature)
+
+        assertEquals(listOf("s", "f"), FilmQuery(categories = setOf("drama", "action"), matchAllCategories = true).apply(catalog, emptyMap()).map { it.id })
+        assertEquals(listOf("f", "m"), FilmQuery(studio = "studiob").apply(catalog, emptyMap()).map { it.id })
+        assertEquals(listOf("s"), FilmQuery(duration = DurationFilter.SHORT).apply(catalog, emptyMap()).map { it.id })
+        assertEquals(listOf("m"), FilmQuery(duration = DurationFilter.MEDIUM).apply(catalog, emptyMap()).map { it.id })
+        assertEquals(listOf("f"), FilmQuery(duration = DurationFilter.FEATURE).apply(catalog, emptyMap()).map { it.id })
+        assertEquals(listOf("f", "m"), FilmQuery(onlySubtitled = true).apply(catalog, emptyMap()).map { it.id })
+        assertEquals(listOf("s", "m"), FilmQuery(onlySeries = true).apply(catalog, emptyMap()).map { it.id })
+        assertEquals(listOf("s", "m", "f"), FilmQuery(sort = Sort.DURATION, sortReversed = true).apply(catalog, emptyMap()).map { it.id })
+        val s1 = FilmQuery(sort = Sort.SHUFFLE, shuffleSeed = 42L).apply(catalog, emptyMap()).map { it.id }
+        val s2 = FilmQuery(sort = Sort.SHUFFLE, shuffleSeed = 42L).apply(catalog, emptyMap()).map { it.id }
+        assertEquals(s1, s2)
+        assertEquals(setOf("s", "m", "f"), s1.toSet())
+
+        val index = ArtistIndex(catalog)
+        assertEquals(true, index.isLead("Lead One"))
+        assertEquals(false, index.isLead("Co Star"))
+        assertEquals(listOf("Lead One"), index.visible("", ArtistFilter.LEAD, ArtistSort.FILMS, emptyMap()))
+        assertEquals(listOf("Co Star", "Lead One"), index.visible("", ArtistFilter.ALL, ArtistSort.FILMS, emptyMap()))
+        assertEquals(listOf("Lead Two"), index.visible("", ArtistFilter.FAVORITES, ArtistSort.FAVORITES, mapOf("Lead Two" to true)))
+    }
+
+    @Test fun seriesRelatedAndPlaylists() {
+        val p1 = Movie("p1", "Saga, Part 1", "F", "F", 1200.0, 100.0, 1.0, "2024-01-01", 1080, "", "", listOf("Drama", "Office"), listOf("Jane Doe"), false, studio = "Alpha", nextPart = "p2", seriesParts = listOf("p1", "p2"))
+        val p2 = Movie("p2", "Saga, Part 2", "F", "F", 1200.0, 100.0, 2.0, "2024-01-02", 1080, "", "", listOf("Drama", "Office"), listOf("Jane Doe"), false, studio = "Alpha", prevPart = "p1", seriesParts = listOf("p1", "p2"))
+        val rel = Movie("rel", "Another Night", "F", "F", 1200.0, 100.0, 3.0, "2024-02-01", 1080, "", "", listOf("Drama"), listOf("Jane Doe"), false, studio = "Alpha")
+        val unr = Movie("unr", "Other", "G", "G", 1200.0, 100.0, 4.0, "2024-01-01", 1080, "", "", listOf("SciFi"), listOf("Someone Else"), false, studio = "Beta")
+        val catalog = listOf(p2, p1, rel, unr)
+
+        assertEquals(listOf("rel"), relatedMovies(p1, catalog).map { it.id })
+        val playlists = mapOf("pl-1" to Playlist("pl-1", "Weekend", listOf("p2", "unr")))
+        assertEquals(listOf("unr", "p2"), FilmQuery(playlistID = "pl-1").apply(catalog, emptyMap(), playlists = playlists).map { it.id })
+    }
 }

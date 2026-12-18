@@ -1,6 +1,6 @@
 import { basename, extname } from 'node:path';
 
-export const ENGLISH_SUB_COLLECTIONS = new Set(['jav', 'hrine']);
+export const ENGLISH_SUB_COLLECTIONS = new Set(['jav', 'hrine', 'heroine']);
 
 const SUBTITLE_EXTENSIONS = new Set(['.ass', '.srt', '.ssa', '.sub', '.vtt']);
 const VIDEO_EXTENSIONS = /\.(?:avi|m4v|mkv|mov|mp4|webm)$/i;

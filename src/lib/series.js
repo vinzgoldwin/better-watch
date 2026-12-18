@@ -23,12 +23,28 @@ export function applySeries(movies) {
     groups.get(series.key).push({ id: movie.id, part: series.part });
   }
   const next = new Map();
+  const prev = new Map();
+  const seriesParts = new Map();
   for (const parts of groups.values()) {
     parts.sort((a, b) => a.part - b.part || a.id.localeCompare(b.id));
+    const orderedIds = parts.map((item) => item.id);
     for (const { id, part } of parts) {
+      if (orderedIds.length > 1) seriesParts.set(id, orderedIds);
       const following = parts.find((item) => item.part > part);
       if (following) next.set(id, following.id);
+      for (let i = parts.length - 1; i >= 0; i -= 1) {
+        if (parts[i].part < part) {
+          prev.set(id, parts[i].id);
+          break;
+        }
+      }
     }
   }
-  return movies.map(({ series, part, ...movie }) => (next.has(movie.id) ? { ...movie, nextPart: next.get(movie.id) } : movie));
+  return movies.map(({ series, part, ...movie }) => {
+    const extra = {};
+    if (prev.has(movie.id)) extra.prevPart = prev.get(movie.id);
+    if (next.has(movie.id)) extra.nextPart = next.get(movie.id);
+    if (seriesParts.has(movie.id)) extra.seriesParts = seriesParts.get(movie.id);
+    return Object.keys(extra).length ? { ...movie, ...extra } : movie;
+  });
 }

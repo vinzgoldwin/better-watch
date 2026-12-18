@@ -42,6 +42,8 @@ class PlaybackSession(context: Context, val movie: Movie, private val library: L
     var videoReady by mutableStateOf(false); private set
     var error by mutableStateOf<String?>(null); private set
     var subtitle by mutableStateOf("off"); private set
+    var loopA by mutableStateOf<Double?>(null); private set
+    var loopB by mutableStateOf<Double?>(null); private set
     private var job: Job? = null
     private var timer: Job? = null
     private var fallback = false
@@ -76,6 +78,8 @@ class PlaybackSession(context: Context, val movie: Movie, private val library: L
         timer = scope.launch(Dispatchers.Main.immediate) {
             while (isActive) {
                 delay(250); position = player.currentPosition.coerceAtLeast(0) / 1000.0
+                val a = loopA; val b = loopB
+                if (a != null && b != null && player.isPlaying && position >= b) seek(a)
                 if (videoReady && player.playbackState == Player.STATE_BUFFERING) loading = player.bufferedPosition - player.currentPosition < 1_000
                 if (player.isPlaying && System.currentTimeMillis() - lastSave >= 15_000) save()
             }
@@ -93,6 +97,26 @@ class PlaybackSession(context: Context, val movie: Movie, private val library: L
     fun resume() { if (completed) seek(0.0); player.play() }
     fun toggle() { if (player.playWhenReady) player.pause() else resume() }
     fun pause() { player.pause(); save() }
+    fun cycleLoop() {
+        val dur = media?.duration ?: movie.duration
+        if (dur <= 0) return
+        if (loopA == null) {
+            loopA = position.coerceIn(0.0, dur)
+            loopB = null
+        } else if (loopB == null) {
+            val first = loopA ?: 0.0
+            val second = position.coerceIn(0.0, dur)
+            val a = minOf(first, second)
+            var b = maxOf(first, second)
+            if (b - a < 1.0) b = minOf(dur, a + 5.0)
+            if (b - a < 1.0) { clearLoop(); return }
+            loopA = a; loopB = b
+            if (position >= b || position < a) seek(a)
+        } else {
+            clearLoop()
+        }
+    }
+    fun clearLoop() { loopA = null; loopB = null }
     fun seek(value: Double) {
         completed = false; position = value.coerceIn(0.0, media?.duration ?: 0.0)
         val target = (position * 1000).toLong()

@@ -54,6 +54,8 @@ struct PlaybackTrack: Identifiable, Equatable {
     @Published var tracks: [PlaybackTrack] = []
     @Published var error: String?
     @Published var subtitleNotice: String?
+    @Published var loopA: Double?
+    @Published var loopB: Double?
     weak var surface: MPVVideoView?
     private var subtitleTask: Task<Void, Never>?
     private var closed = false
@@ -185,6 +187,36 @@ struct PlaybackTrack: Identifiable, Equatable {
     func toggleSound() { if volume == 0 { setVolume(40) } else { toggleMute() } }
     func select(_ track: PlaybackTrack) { command(["set",track.type == "audio" ? "aid" : "sid",String(track.id)]) }
     func subtitlesOff() { command(["set","sid","no"]) }
+    func cycleLoop() {
+        guard loaded, duration > 0 else { return }
+        if loopA == nil {
+            let a = max(0, min(position, duration))
+            loopA = a
+            loopB = nil
+            command(["set", "ab-loop-a", String(a)])
+            command(["set", "ab-loop-b", "no"])
+        } else if loopB == nil {
+            let first = loopA ?? 0
+            let second = max(0, min(position, duration))
+            let a = min(first, second)
+            var b = max(first, second)
+            if b - a < 1 { b = min(duration, a + 5) }
+            guard b - a >= 1 else { clearLoop(); return }
+            loopA = a
+            loopB = b
+            command(["set", "ab-loop-a", String(a)])
+            command(["set", "ab-loop-b", String(b)])
+            if position >= b || position < a { seek(to: a) }
+        } else {
+            clearLoop()
+        }
+    }
+    func clearLoop() {
+        loopA = nil
+        loopB = nil
+        command(["set", "ab-loop-a", "no"])
+        command(["set", "ab-loop-b", "no"])
+    }
     private func loadSubtitles() {
         subtitleTask = Task {
             do {
@@ -259,6 +291,8 @@ struct FilmPlayer: View {
     @State private var cursorHidden = false
     @State private var seeking = false
     @State private var seekPosition = 0.0
+    @State private var hoverTime: Double?
+    @State private var spriteTiles: [CGImage] = []
     @State private var isFullscreen = false
     @State private var overControls = false
     @State private var focusedControls = 0
@@ -309,28 +343,88 @@ struct FilmPlayer: View {
                     VStack(spacing:10) {
                         HStack(spacing:12) {
                             Text(playbackTime(shownPosition)).font(.system(size:12,weight:.medium).monospacedDigit()).frame(minWidth:playback.duration >= 3600 ? 54 : 38,alignment:.leading).accessibilityLabel("Time elapsed")
-                            Slider(value:Binding(get:{ seeking ? seekPosition : playback.position },set:{ seekPosition=$0; if !seeking { playback.seek(to:$0) } }),in:0...max(1,playback.duration),onEditingChanged:{ editing in
-                                if editing { seekPosition=playback.position }
-                                seeking=editing; reveal()
-                                if !editing { playback.seek(to:seekPosition) }
-                            }).tint(accent).focused($focusedSlider, equals: 0).accessibilityLabel("Playback position")
+                            ZStack(alignment: .leading) {
+                                GeometryReader { proxy in
+                                    let w = proxy.size.width
+                                    ZStack(alignment: .leading) {
+                                        Slider(value:Binding(get:{ seeking ? seekPosition : playback.position },set:{ seekPosition=$0; if !seeking { playback.seek(to:$0) } }),in:0...max(1,playback.duration),onEditingChanged:{ editing in
+                                            if editing { seekPosition=playback.position }
+                                            seeking=editing; reveal()
+                                            if !editing { playback.seek(to:seekPosition) }
+                                        }).tint(accent).focused($focusedSlider, equals: 0).accessibilityLabel("Playback position")
+                                        if let a = playback.loopA, playback.duration > 0 {
+                                            let ax = w * CGFloat(max(0, min(1, a / playback.duration)))
+                                            if let b = playback.loopB {
+                                                let bx = w * CGFloat(max(0, min(1, b / playback.duration)))
+                                                Capsule().fill(accent.opacity(0.65)).frame(width: max(4, bx - ax), height: 4).offset(x: ax).allowsHitTesting(false)
+                                                Circle().fill(accent).frame(width: 7, height: 7).offset(x: bx - 3.5).allowsHitTesting(false)
+                                            }
+                                            Circle().fill(accent).frame(width: 7, height: 7).offset(x: ax - 3.5).allowsHitTesting(false)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .onContinuousHover { phase in
+                                        switch phase {
+                                        case .active(let point):
+                                            guard w > 0, playback.duration > 0 else { hoverTime = nil; return }
+                                            let frac = max(0, min(1, Double(point.x / w)))
+                                            hoverTime = frac * playback.duration
+                                        case .ended:
+                                            hoverTime = nil
+                                        }
+                                    }
+                                    .overlay(alignment: .topLeading) {
+                                        let previewSec = seeking ? seekPosition : hoverTime
+                                        if let sec = previewSec, playback.duration > 0, !spriteTiles.isEmpty {
+                                            let idx = SpriteSheet.index(for: sec, duration: playback.duration)
+                                            let frac = CGFloat(max(0, min(1, sec / playback.duration)))
+                                            let cardW: CGFloat = 176
+                                            let x = max(0, min(max(0, w - cardW), frac * w - cardW / 2))
+                                            VStack(spacing: 4) {
+                                                Image(decorative: spriteTiles[idx], scale: 1)
+                                                    .resizable().aspectRatio(contentMode: .fill)
+                                                    .frame(width: cardW, height: 99)
+                                                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                                Text(playbackTime(sec))
+                                                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                                                    .foregroundStyle(.white)
+                                            }
+                                            .padding(4)
+                                            .background(Color.black.opacity(0.86), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.white.opacity(0.16), lineWidth: 1))
+                                            .offset(x: x, y: -132)
+                                            .allowsHitTesting(false)
+                                        }
+                                    }
+                                }.frame(height: 22)
+                            }
                             Text("\u{2212}" + playbackTime(max(0,playback.duration-shownPosition))).font(.system(size:12,weight:.medium).monospacedDigit()).frame(minWidth:playback.duration >= 3600 ? 60 : 44,alignment:.trailing).accessibilityLabel("Time remaining")
                         }
                         HStack(spacing:16) {
-                          HStack(spacing:10) {
+                          HStack(spacing:6) {
                             icon(playback.ended ? "arrow.counterclockwise" : playback.paused ? "play.fill" : "pause.fill",playback.ended ? "Replay (Space)" : playback.paused ? "Play (Space)" : "Pause (Space)") { playback.togglePause(); reveal() }
+                            icon("gobackward.30","Back 30 seconds (⇧←)") { playback.seek(by:-30); reveal() }
                             icon("gobackward.5","Back 5 seconds (←)") { playback.seek(by:-5); reveal() }
                             icon("goforward.5","Forward 5 seconds (→)") { playback.seek(by:5); reveal() }
+                            icon("goforward.30","Forward 30 seconds (⇧→)") { playback.seek(by:30); reveal() }
                             HStack(spacing:8) {
                                 icon(playback.muted || playback.volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill",playback.muted || playback.volume == 0 ? "Unmute (M)" : "Mute (M)") { playback.toggleSound(); reveal() }
-                                Slider(value:Binding(get:{playback.muted ? 0 : playback.volume},set:{playback.setVolume($0);reveal()}),in:0...100).frame(width:100).tint(accent).focused($focusedSlider, equals: 1).accessibilityLabel("Volume")
-                            }.padding(.leading,12)
+                                Slider(value:Binding(get:{playback.muted ? 0 : playback.volume},set:{playback.setVolume($0);reveal()}),in:0...100).frame(width:90).tint(accent).focused($focusedSlider, equals: 1).accessibilityLabel("Volume")
+                            }.padding(.leading,8)
                           }.frame(maxWidth:.infinity,alignment:.leading)
                             HStack(alignment:.firstTextBaseline,spacing:8) {
                                 Text(playback.movie.displayTitle).font(.system(size:15,weight:.semibold)).lineLimit(1).truncationMode(.tail)
                                 if !playback.movie.year.isEmpty { Text(playback.movie.year).font(.system(size:13)).foregroundStyle(.white.opacity(0.6)).monospacedDigit().fixedSize() }
                             }
-                          HStack(spacing:10) {
+                          HStack(spacing:8) {
+                            Button { playback.cycleLoop(); reveal() } label: {
+                                Text(playback.loopA == nil ? "A-B" : playback.loopB == nil ? "A…" : "A-B")
+                                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                                    .foregroundStyle(playback.loopB != nil ? .black : playback.loopA != nil ? accent : .white)
+                                    .frame(width: 40, height: 26)
+                                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(playback.loopB != nil ? accent : playback.loopA != nil ? accent.opacity(0.22) : Color.white.opacity(0.08)))
+                                    .contentShape(Rectangle())
+                            }.buttonStyle(QuietButtonStyle(radius: 6)).help(loopHelp).accessibilityLabel(loopHelp)
                             if let description = playback.movie.description, !description.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
                                 icon("info.circle","Description (I)") { showDescription.toggle(); reveal() }
                                     .popover(isPresented:$showDescription, attachmentAnchor:aboveTimeline, arrowEdge:.bottom) {
@@ -373,6 +467,18 @@ struct FilmPlayer: View {
         .onReceive(NotificationCenter.default.publisher(for:NSWindow.didExitFullScreenNotification)) { notification in
             if notification.object as? NSWindow === playback.surface?.window { isFullscreen = false }
         }
+        .task(id: playback.movie.id) {
+            spriteTiles = []
+            guard let sprite = try? await Sprites.shared.image(playback.movie.id) else { return }
+            let tileW = sprite.width / SpriteSheet.cols
+            let tileH = sprite.height / SpriteSheet.rows
+            guard tileW > 0, tileH > 0 else { return }
+            let sliced = (0..<SpriteSheet.count).compactMap { i in
+                sprite.cropping(to: CGRect(x: (i % SpriteSheet.cols) * tileW, y: (i / SpriteSheet.cols) * tileH, width: tileW, height: tileH))
+            }
+            guard !Task.isCancelled else { return }
+            spriteTiles = sliced
+        }
     }
     private var trackPicker: some View {
         ScrollView {
@@ -402,6 +508,11 @@ struct FilmPlayer: View {
         Button(action:action) { Image(systemName:symbol).font(.system(size:20,weight:.medium)).frame(width:36,height:36).contentShape(Rectangle()) }.buttonStyle(QuietButtonStyle()).help(label).accessibilityLabel(label)
     }
     private var aboveTimeline: PopoverAttachmentAnchor { .rect(.rect(CGRect(x:0,y:-38,width:36,height:74))) }
+    private var loopHelp: String {
+        guard let a = playback.loopA else { return "Set A-B loop start (L)" }
+        guard let b = playback.loopB else { return "Set A-B loop end from \(playbackTime(a)) (L)" }
+        return "Clear loop \(playbackTime(a))–\(playbackTime(b)) (L)"
+    }
     private var showsTopBar: Bool { isFullscreen || playback.subtitleNotice != nil || playback.saveFailed }
     private var shownPosition: Double { seeking ? seekPosition : playback.position }
     private func reveal() {
@@ -433,7 +544,9 @@ struct FilmPlayer: View {
         eventMonitor=NSEvent.addLocalMonitorForEvents(matching:[.keyDown,.mouseMoved,.leftMouseDown]) { event in
             guard playback.active, event.window == playback.surface?.window else { return event }
             if event.type != .keyDown { reveal(); return event }
-            guard event.modifierFlags.intersection([.command,.control,.option]).isEmpty else { return event }
+            let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+            let arrowSeek = (event.keyCode == 123 || event.keyCode == 124) && mods.intersection([.command, .control]).isEmpty
+            if !arrowSeek && !mods.intersection([.command, .control, .option]).isEmpty { return event }
             if playback.error != nil {
                 if event.keyCode == 53 { showCursor(); closeTab(); return nil }
                 return event
@@ -447,9 +560,12 @@ struct FilmPlayer: View {
             let sliderKeys: Set<UInt16> = [123, 124, 125, 126]
             if event.keyCode == 48 || focusedSlider != nil && sliderKeys.contains(event.keyCode) || (focusedControls > 0 || PlaybackTabBar.focusedControls > 0) && event.keyCode == 49 { reveal(); return event }
             switch event.keyCode {
-            // Arrow-key seeking leaves the overlay and its hide timer unchanged.
-            case 123: playback.seek(by:-5); return nil
-            case 124: playback.seek(by:5); return nil
+            case 123:
+                let step: Double = mods.contains(.option) ? 60 : mods.contains(.shift) ? 30 : 5
+                playback.seek(by: -step); return nil
+            case 124:
+                let step: Double = mods.contains(.option) ? 60 : mods.contains(.shift) ? 30 : 5
+                playback.seek(by: step); return nil
             case 125: playback.setVolume(playback.volume-5)
             case 126: playback.setVolume(playback.volume+5)
             case 49: playback.togglePause()
@@ -459,6 +575,7 @@ struct FilmPlayer: View {
                 switch event.charactersIgnoringModifiers?.lowercased() {
                 case "f": fullscreen()
                 case "m": playback.toggleSound()
+                case "l": playback.cycleLoop()
                 default: return event
                 }
             }

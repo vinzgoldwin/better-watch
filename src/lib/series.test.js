@@ -40,5 +40,7 @@ test('curated series and part override the title, and an empty series leaves a f
     { id: 'd', title: 'The Cure, Part 4', part: 3 }
   ]);
   assert.deepEqual(movies.map((movie) => movie.nextPart ?? null), ['b', 'd', null, null]);
+  assert.deepEqual(movies.map((movie) => movie.prevPart ?? null), [null, 'a', null, 'b']);
+  assert.deepEqual(movies.map((movie) => movie.seriesParts ?? null), [['a', 'b', 'd'], ['a', 'b', 'd'], null, ['a', 'b', 'd']]);
   assert.ok(movies.every((movie) => !('series' in movie) && !('part' in movie)));
 });

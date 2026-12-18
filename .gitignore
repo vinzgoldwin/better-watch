@@ -2,7 +2,6 @@
 .playwright-mcp/
 node_modules/
 *.png
-!assets/branding/folded-play-ribbon.png
 !apps/ipad/Sources/Assets.xcassets/AppIcon.appiconset/AppIcon.png
 !apps/android/app/src/main/res/drawable-nodpi/ic_launcher.png
 !apps/tv/src/main/res/drawable-xhdpi/tv_banner.png

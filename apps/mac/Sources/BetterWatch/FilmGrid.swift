@@ -9,6 +9,10 @@ struct FilmGrid: View {
     let marks: [String: Mark]
     let positions: [String: ResumePosition]
     let continuing: Bool
+    var density: GridDensity = .cinema
+    var artistPhotos: [String: String] = [:]
+    var playlists: [Playlist] = []
+    var togglePlaylist: (Movie, String) -> Void = { _, _ in }
     let open: (Movie) -> Void
     let play: (Movie) -> Void
     let toggle: (Movie, WritableKeyPath<Mark,Bool>) -> Void
@@ -66,6 +70,7 @@ private struct FilmCollection: NSViewRepresentable {
         private var ids: [String] = []
         private var columns = 1
         private var cardWidth: CGFloat = 0
+        private var lastDensity: GridDensity = .cinema
         private var twoLineRows: [Int: Bool] = [:]
         private var observers: [NSObjectProtocol] = []
         private var prefetchTask: Task<Void, Never>?
@@ -74,13 +79,17 @@ private struct FilmCollection: NSViewRepresentable {
         private var scrollingUp = false
         override init() {
             layout.minimumInteritemSpacing = 18
-            layout.minimumLineSpacing = 16
-            layout.sectionInset = NSEdgeInsets(top: 18, left: 24, bottom: 24, right: 24)
+            layout.minimumLineSpacing = 20
+            layout.sectionInset = NSEdgeInsets(top: 14, left: 24, bottom: 24, right: 24)
         }
         func update(_ grid: FilmGrid) {
             let previous = self.grid
             self.grid = grid
             guard let view else { return }
+            if grid.density != lastDensity {
+                lastDensity = grid.density
+                resize(view.enclosingScrollView?.contentView.bounds.width ?? view.bounds.width)
+            }
             let next = grid.movies.map(\.id)
             if next != ids || previous?.artist != grid.artist {
                 ids = next
@@ -158,14 +167,18 @@ private struct FilmCollection: NSViewRepresentable {
         }
         private func resize(_ width: CGFloat) {
             guard width > 0 else { return }
-            let columns = max(2, Int((width - 48 + 18) / (190 + 18)))
-            let cardWidth = ((width - 48 - 18 * CGFloat(columns - 1)) / CGFloat(columns)).rounded(.down)
+            let minWidth = grid?.density.minWidth ?? GridDensity.cinema.minWidth
+            let spacing: CGFloat = minWidth >= 400 ? 20 : 18
+            layout.minimumInteritemSpacing = spacing
+            layout.minimumLineSpacing = minWidth >= 300 ? 22 : 16
+            let columns = max(2, Int((width - 48 + spacing) / (minWidth + spacing)))
+            let cardWidth = ((width - 48 - spacing * CGFloat(columns - 1)) / CGFloat(columns)).rounded(.down)
             guard columns != self.columns || cardWidth != self.cardWidth else { return }
             self.columns = columns; self.cardWidth = cardWidth; twoLineRows = [:]
             layout.invalidateLayout()
         }
         func collectionView(_ collectionView: NSCollectionView, layout collectionViewLayout: NSCollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> NSSize {
-            guard let grid, cardWidth > 0 else { return NSSize(width: 190, height: FilmCard.height(forWidth: 190, lines: 2)) }
+            guard let grid, cardWidth > 0 else { return NSSize(width: 300, height: FilmCard.height(forWidth: 300, lines: 2)) }
             let row = indexPath.item / columns
             let twoLines = twoLineRows[row] ?? {
                 let range = (row * columns)..<min(grid.movies.count, (row + 1) * columns)
@@ -191,7 +204,9 @@ private struct FilmCollection: NSViewRepresentable {
         func configure(_ card: FilmCard, at index: Int) {
             guard let grid, let movie = movie(at: index) else { return }
             let mark = grid.marks[movie.id]
-            card.show(movie, position: grid.positions[movie.id], continuing: grid.continuing, byline: movie.byline(excluding: grid.artist), watched: mark?.watched == true, favorite: mark?.favorite == true, later: mark?.watchLater == true)
+            let lead = (movie.artists ?? []).first(where: { $0 != grid.artist })
+            let portrait = lead.flatMap { grid.artistPhotos[$0] }
+            card.show(movie, position: grid.positions[movie.id], continuing: grid.continuing, byline: movie.byline(excluding: grid.artist), portraitPath: portrait, watched: mark?.watched == true, favorite: mark?.favorite == true, later: mark?.watchLater == true)
             card.focused = view?.selectionIndexPaths.contains(IndexPath(item: index, section: 0)) == true && view?.showsFocus == true
         }
         func refreshFocus() {
@@ -223,6 +238,17 @@ private struct FilmCollection: NSViewRepresentable {
             menu.addItem(MenuAction(Mark.actionTitle(\.favorite, active: mark.favorite), key: "d") { grid.toggle(movie, \.favorite) })
             menu.addItem(MenuAction(Mark.actionTitle(\.watchLater, active: mark.watchLater), key: "l") { grid.toggle(movie, \.watchLater) })
             menu.addItem(MenuAction(Mark.actionTitle(\.watched, active: mark.watched), key: "u", modifiers: [.command, .shift]) { grid.toggle(movie, \.watched) })
+            if !grid.playlists.isEmpty {
+                let subItem = NSMenuItem(title: "Playlists", action: nil, keyEquivalent: "")
+                let sub = NSMenu()
+                for playlist in grid.playlists {
+                    let item = MenuAction(playlist.name) { grid.togglePlaylist(movie, playlist.id) }
+                    item.state = playlist.items.contains(movie.id) ? .on : .off
+                    sub.addItem(item)
+                }
+                subItem.submenu = sub
+                menu.addItem(subItem)
+            }
             menu.addItem(.separator())
             menu.addItem(MenuAction("Delete from Drive…") { grid.delete(movie) })
             return menu
@@ -238,7 +264,7 @@ final class FadingScrollView: NSScrollView {
         CATransaction.begin(); CATransaction.setDisableActions(true)
         fade.frame = layer.bounds
         fade.colors = [NSColor.black.withAlphaComponent(0).cgColor, NSColor.black.cgColor, NSColor.black.cgColor]
-        fade.locations = [0, NSNumber(value: Double(16 / bounds.height)), 1]
+        fade.locations = [0, NSNumber(value: Double(12 / bounds.height)), 1]
         fade.startPoint = CGPoint(x: 0.5, y: layer.isGeometryFlipped ? 0 : 1)
         fade.endPoint = CGPoint(x: 0.5, y: layer.isGeometryFlipped ? 1 : 0)
         layer.mask = fade
@@ -321,8 +347,11 @@ final class MenuAction: NSMenuItem {
 final class FilmCard: NSCollectionViewItem {
     static let identifier = NSUserInterfaceItemIdentifier("FilmCard")
     private static let captionFont = NSFont.systemFont(ofSize: 12)
-    private static let titleFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
-    private static let metaHeight = ceil(captionFont.ascender - captionFont.descender + captionFont.leading)
+    private static let rightFont = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+    private static let ccFont = NSFont.systemFont(ofSize: 10.5, weight: .bold)
+    private static let titleFont = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
+    private static let metaHeight = max(16, ceil(captionFont.ascender - captionFont.descender + captionFont.leading))
+    private static let avatarSize: CGFloat = 16
     private static let symbolSize = NSFont.preferredFont(forTextStyle: .title2).pointSize
     private static let filmSymbol = symbol("film", size: symbolSize, color: NSColor.white.withAlphaComponent(0.28))
     private static let failedSymbol = symbol("photo.badge.exclamationmark", size: symbolSize, color: NSColor.white.withAlphaComponent(0.28))
@@ -335,7 +364,7 @@ final class FilmCard: NSCollectionViewItem {
         (symbol(name, size: 12, color: .white, weight: .medium), symbol(name + ".fill", size: 12, color: accentColor, weight: .medium))
     }
     private static let titleLine = ceil(titleFont.ascender - titleFont.descender + titleFont.leading)
-    static func height(forWidth width: CGFloat, lines: Int) -> CGFloat { (width * 9 / 16).rounded() + 8 + titleLine * CGFloat(lines) + 3 + metaHeight }
+    static func height(forWidth width: CGFloat, lines: Int) -> CGFloat { (width * 9 / 16).rounded() + 8 + titleLine * CGFloat(lines) + 4 + metaHeight }
     static func wraps(_ title: String, width: CGFloat) -> Bool { titleHeight(title, width: width) > titleLine }
     private static func fitted(_ text: String, width: CGFloat, prefix: String) -> String {
         func size(_ string: String) -> CGFloat { (string as NSString).size(withAttributes: [.font: captionFont]).width }
@@ -364,27 +393,45 @@ final class FilmCard: NSCollectionViewItem {
     private let lift = CALayer()
     private let cover = CALayer()
     private let artwork = CALayer()
+    private let scrubArtwork = CALayer()
+    private let scrubTrack = CALayer()
+    private let scrubFill = CALayer()
     private let placeholder = CALayer()
-    private let duration = Badge()
-    private let subtitles = Badge()
     private let track = CALayer()
     private let progress = CALayer()
     private let titleText = CALayer()
+    private let avatar = CALayer()
     private let watchedIcon = CALayer()
     private let favoriteIcon = CALayer()
     private let laterIcon = CALayer()
     private let meta = CALayer()
+    private let rightMeta = CALayer()
     private let ring = CALayer()
     private let toggles = (0..<3).map { _ in CALayer() }
     private var mark = Mark()
-    var hovered = false { didSet { if hovered != oldValue { updateLift() } } }
+    var hovered = false {
+        didSet {
+            if hovered != oldValue {
+                if !hovered { endScrub() }
+                updateLift()
+            }
+        }
+    }
     var pressed = false { didSet { if pressed != oldValue { updateLift() } } }
+    private var movieId: String?
+    private var spriteImage: CGImage?
+    private var spriteTask: Task<Void, Never>?
+    private var scrubFraction: CGFloat?
     private var coverTask: Task<Void, Never>?
     private var coverPath: String?
+    private var portraitTask: Task<Void, Never>?
+    private var portraitPath: String?
+    private var hasPortrait = false
     private var fraction = 0.0
     private var titleString = ""
     private var metaText = ""
-    private var metaPrefix = ""
+    private var durationText = ""
+    private var hasCC = false
     private var textTask: Task<Void, Never>?
     private var textKey = ""
 
@@ -396,11 +443,11 @@ final class FilmCard: NSCollectionViewItem {
     }
     private func updateLift() {
         CATransaction.begin(); CATransaction.setAnimationDuration(0.14); CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
-        let scale: CGFloat = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 1 : pressed ? 0.98 : hovered ? 1.03 : 1
+        let scale: CGFloat = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 1 : pressed ? 0.985 : hovered ? 1.025 : 1
         lift.transform = CATransform3DMakeScale(scale, scale, 1)
         lift.shadowOpacity = hovered && !pressed ? 0.55 : 0
         cover.opacity = pressed ? 0.85 : 1
-        cover.borderColor = NSColor.white.withAlphaComponent(hovered ? 0.3 : 0.06).cgColor
+        cover.borderColor = NSColor.white.withAlphaComponent(hovered ? 0.28 : 0.06).cgColor
         for toggle in toggles { toggle.opacity = hovered ? 1 : 0 }
         for icon in [favoriteIcon, laterIcon, watchedIcon] { icon.opacity = hovered ? 0 : 1 }
         CATransaction.commit()
@@ -424,23 +471,32 @@ final class FilmCard: NSCollectionViewItem {
         lift.shadowOpacity = 0
         lift.addSublayer(cover)
         artwork.contentsGravity = .resizeAspectFill
+        scrubArtwork.contentsGravity = .resizeAspectFill
+        scrubArtwork.isHidden = true
+        scrubTrack.backgroundColor = NSColor.black.withAlphaComponent(0.45).cgColor
+        scrubFill.backgroundColor = accentColor.cgColor
+        scrubTrack.addSublayer(scrubFill)
+        scrubTrack.isHidden = true
         placeholder.contentsGravity = .center
         track.backgroundColor = NSColor.white.withAlphaComponent(0.22).cgColor
         progress.backgroundColor = accentColor.cgColor
         track.addSublayer(progress)
-        subtitles.text = "CC"
         watchedIcon.contents = Self.watchedSymbol
         favoriteIcon.contents = Self.favoriteSymbol
         laterIcon.contents = Self.laterSymbol
         for icon in [watchedIcon, favoriteIcon, laterIcon] { icon.contentsGravity = .center; icon.backgroundColor = Self.plateColor; icon.cornerRadius = 5; icon.cornerCurve = .continuous }
         for toggle in toggles { toggle.contentsGravity = .center; toggle.backgroundColor = Self.plateColor; toggle.cornerRadius = 6; toggle.cornerCurve = .continuous; toggle.opacity = 0 }
-        for sublayer in [artwork, placeholder, duration, subtitles, favoriteIcon, laterIcon, watchedIcon, track] + toggles { cover.addSublayer(sublayer) }
+        for sublayer in [artwork, scrubArtwork, placeholder, favoriteIcon, laterIcon, watchedIcon, track, scrubTrack] + toggles { cover.addSublayer(sublayer) }
+        avatar.contentsGravity = .resizeAspectFill
+        avatar.masksToBounds = true
+        avatar.cornerRadius = Self.avatarSize / 2
+        avatar.isHidden = true
         ring.borderColor = accentColor.cgColor
         ring.borderWidth = 2
         ring.cornerRadius = 13
         ring.cornerCurve = .continuous
         ring.isHidden = true
-        for sublayer in [lift, titleText, meta, ring] { layer.addSublayer(sublayer) }
+        for sublayer in [lift, titleText, avatar, meta, rightMeta, ring] { layer.addSublayer(sublayer) }
         root.setAccessibilityElement(true)
         root.setAccessibilityRole(.button)
         view = root
@@ -449,25 +505,32 @@ final class FilmCard: NSCollectionViewItem {
 
     override func prepareForReuse() {
         super.prepareForReuse()
+        endScrub()
+        movieId = nil; spriteImage = nil
         coverTask?.cancel(); coverTask = nil; coverPath = nil
+        portraitTask?.cancel(); portraitTask = nil; portraitPath = nil; hasPortrait = false
         textTask?.cancel(); textTask = nil; textKey = ""
-        artwork.contents = nil; titleText.contents = nil; meta.contents = nil
+        artwork.contents = nil; avatar.contents = nil; avatar.isHidden = true
+        titleText.contents = nil; meta.contents = nil; rightMeta.contents = nil
         focused = false
         hovered = false
         pressed = false
     }
 
-    func show(_ movie: Movie, position: ResumePosition?, continuing: Bool, byline: String, watched: Bool, favorite: Bool, later: Bool) {
+    func show(_ movie: Movie, position: ResumePosition?, continuing: Bool, byline: String, portraitPath: String?, watched: Bool, favorite: Bool, later: Bool) {
         CATransaction.begin(); CATransaction.setDisableActions(true)
+        if movieId != movie.id {
+            endScrub()
+            movieId = movie.id
+            spriteImage = nil
+        }
         titleString = movie.displayTitle
         let resumes = position.map { ResumePosition.validStart($0) > 0 } == true
         let remaining = continuing && resumes ? position?.remaining : nil
-        duration.text = remaining ?? movie.minutes
-        duration.isHidden = duration.text.isEmpty
-        subtitles.isHidden = movie.hasEnglishSub != true
+        durationText = remaining ?? movie.minutes
+        hasCC = movie.hasEnglishSub == true
         fraction = position?.fraction ?? 0
         track.isHidden = fraction <= 0
-        metaPrefix = ""
         metaText = byline
         watchedIcon.isHidden = !watched
         favoriteIcon.isHidden = !favorite
@@ -475,9 +538,10 @@ final class FilmCard: NSCollectionViewItem {
         mark = Mark(); mark.favorite = favorite; mark.watchLater = later; mark.watched = watched
         for (index, toggle) in toggles.enumerated() { toggle.contents = mark[keyPath: Self.toggleKeys[index]] ? Self.toggleSymbols[index].1 : Self.toggleSymbols[index].0 }
         loadCover(movie.thumbnail)
+        loadPortrait(portraitPath)
         CATransaction.commit()
         let marks = [favorite ? "Favorite" : "", later && laterIcon.isHidden == false ? "Watch Later" : "", watched ? "Watched" : ""].filter { !$0.isEmpty }.joined(separator: ", ")
-        view.toolTip = [movie.displayTitle, byline, marks].filter { !$0.isEmpty }.joined(separator: "\n")
+        view.toolTip = [movie.displayTitle, byline, durationText, marks].filter { !$0.isEmpty }.joined(separator: "\n")
         view.setAccessibilityLabel("\(movie.displayTitle), \(movie.facts)\(movie.hasEnglishSub == true ? ", English subtitles" : "")")
         view.needsLayout = true
     }
@@ -487,9 +551,8 @@ final class FilmCard: NSCollectionViewItem {
         view.effectiveAppearance.performAsCurrentDrawingAppearance {
             cover.backgroundColor = NSColor.white.withAlphaComponent(0.06).cgColor
         }
-        for text in [titleText, meta] { text.contentsScale = scale }
+        for text in [titleText, meta, rightMeta] { text.contentsScale = scale }
         view.needsLayout = true
-        for badge in [duration, subtitles] { badge.scale = scale }
         for sublayer in [placeholder, watchedIcon, favoriteIcon, laterIcon] + toggles { sublayer.contentsScale = scale }
     }
 
@@ -523,6 +586,36 @@ final class FilmCard: NSCollectionViewItem {
         }
     }
 
+    private func loadPortrait(_ path: String?) {
+        guard path != portraitPath else { return }
+        portraitTask?.cancel()
+        portraitPath = path
+        avatar.contents = nil
+        hasPortrait = false
+        avatar.isHidden = true
+        guard let path else { return }
+        portraitTask = Task { [weak self] in
+            guard let image = try? await Portraits.shared.image(path) else { return }
+            guard !Task.isCancelled, let self, self.portraitPath == path else { return }
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            self.avatar.contents = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            self.hasPortrait = true
+            self.avatar.isHidden = false
+            CATransaction.commit()
+            self.view.needsLayout = true
+        }
+    }
+
+    private func rightMetaWidth() -> CGFloat {
+        var total: CGFloat = 0
+        if hasCC { total += ceil(("CC" as NSString).size(withAttributes: [.font: Self.ccFont]).width) }
+        if !durationText.isEmpty {
+            if total > 0 { total += 6 }
+            total += ceil((durationText as NSString).size(withAttributes: [.font: Self.rightFont]).width)
+        }
+        return total
+    }
+
     fileprivate func layout(in bounds: NSRect) {
         let width = bounds.width
         let coverHeight = (width * 9 / 16).rounded()
@@ -534,9 +627,9 @@ final class FilmCard: NSCollectionViewItem {
         lift.shadowPath = CGPath(roundedRect: CGRect(origin: .zero, size: coverFrame.size), cornerWidth: 8, cornerHeight: 8, transform: nil)
         cover.frame = lift.bounds
         artwork.frame = cover.bounds
+        scrubArtwork.frame = cover.bounds
+        scrubTrack.frame = NSRect(x: 0, y: 0, width: width, height: 3)
         placeholder.frame = cover.bounds
-        duration.place(at: NSPoint(x: width - 8, y: 8), alignRight: true)
-        subtitles.place(at: NSPoint(x: duration.isHidden ? width - 8 : duration.frame.minX - 4, y: 8), alignRight: true)
         var x: CGFloat = 8
         for icon in [favoriteIcon, laterIcon, watchedIcon] where !icon.isHidden {
             icon.frame = NSRect(x: x, y: coverHeight - 8 - 22, width: 22, height: 22)
@@ -547,9 +640,14 @@ final class FilmCard: NSCollectionViewItem {
         progress.frame = NSRect(x: 0, y: 0, width: fraction > 0 ? max(14, width * fraction) : 0, height: 3)
         let titleHeight = Self.titleHeight(titleString, width: width)
         titleText.frame = NSRect(x: 0, y: top - coverHeight - 8 - titleHeight, width: width, height: titleHeight)
-        let metaY = titleText.frame.minY - 3 - Self.metaHeight
+        let metaY = titleText.frame.minY - 4 - Self.metaHeight
+        let rightW = rightMetaWidth()
+        let rightSpace = rightW > 0 ? rightW + 8 : 0
+        let leftX: CGFloat = hasPortrait ? Self.avatarSize + 6 : 0
+        avatar.frame = NSRect(x: 0, y: metaY + (Self.metaHeight - Self.avatarSize) / 2, width: Self.avatarSize, height: Self.avatarSize)
+        meta.frame = NSRect(x: leftX, y: metaY, width: max(0, width - leftX - rightSpace), height: Self.metaHeight)
+        rightMeta.frame = NSRect(x: width - rightW, y: metaY, width: rightW, height: Self.metaHeight)
         ring.frame = coverFrame.insetBy(dx: -5, dy: -5)
-        meta.frame = NSRect(x: 0, y: metaY, width: width, height: Self.metaHeight)
         updateLift()
         CATransaction.commit()
         renderText()
@@ -560,6 +658,54 @@ final class FilmCard: NSCollectionViewItem {
         return toggles.firstIndex { $0.contains($0.convert(point, from: root)) }.map { Self.toggleKeys[$0] }
     }
 
+    fileprivate func hoverMoved(to point: NSPoint) {
+        guard hovered, let id = movieId, let root = view.layer else { return }
+        let local = cover.convert(point, from: root)
+        guard cover.bounds.contains(local), cover.bounds.width > 0 else { endScrub(); return }
+        if toggles.contains(where: { $0.contains($0.convert(point, from: root)) }) { return }
+        let frac = max(0, min(0.999, local.x / cover.bounds.width))
+        scrubFraction = frac
+        if let sprite = spriteImage {
+            applyScrub(sprite, fraction: frac)
+            return
+        }
+        guard spriteTask == nil else { return }
+        spriteTask = Task { [weak self] in
+            if let cached = await Sprites.shared.cached(id) {
+                guard !Task.isCancelled, let self, self.hovered, self.movieId == id else { return }
+                self.spriteImage = cached
+                if let f = self.scrubFraction { self.applyScrub(cached, fraction: f) }
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(160))
+            guard !Task.isCancelled, let self, self.hovered, self.movieId == id else { return }
+            guard let loaded = try? await Sprites.shared.image(id) else { return }
+            guard !Task.isCancelled, self.hovered, self.movieId == id else { return }
+            self.spriteImage = loaded
+            if let f = self.scrubFraction { self.applyScrub(loaded, fraction: f) }
+        }
+    }
+
+    private func applyScrub(_ sprite: CGImage, fraction: CGFloat) {
+        let index = max(0, min(SpriteSheet.count - 1, Int(fraction * CGFloat(SpriteSheet.count))))
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        scrubArtwork.contents = sprite
+        scrubArtwork.contentsRect = SpriteSheet.normalizedRect(for: index, flipped: false)
+        scrubArtwork.isHidden = false
+        scrubTrack.isHidden = false
+        scrubFill.frame = NSRect(x: 0, y: 0, width: max(8, cover.bounds.width * fraction), height: 3)
+        CATransaction.commit()
+    }
+
+    private func endScrub() {
+        spriteTask?.cancel(); spriteTask = nil
+        scrubFraction = nil
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        scrubArtwork.isHidden = true
+        scrubTrack.isHidden = true
+        CATransaction.commit()
+    }
+
     private static func titleHeight(_ title: String, width: CGFloat) -> CGFloat {
         guard width > 0, !title.isEmpty else { return titleLine }
         let height = (title as NSString).boundingRect(with: NSSize(width: width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin], attributes: [.font: titleFont]).height
@@ -567,23 +713,25 @@ final class FilmCard: NSCollectionViewItem {
     }
 
     private func renderText() {
-        let scale = titleText.contentsScale, titleSize = titleText.bounds.size, metaSize = meta.bounds.size
-        let key = "\(focused)\u{1}\(titleString)\u{1}\(metaPrefix)\u{1}\(metaText)\u{1}\(titleSize)\u{1}\(metaSize)\u{1}\(scale)\u{1}\(view.effectiveAppearance.name.rawValue)"
+        let scale = titleText.contentsScale, titleSize = titleText.bounds.size, metaSize = meta.bounds.size, rightSize = rightMeta.bounds.size
+        let key = "\(focused)\u{1}\(titleString)\u{1}\(metaText)\u{1}\(hasCC)\u{1}\(durationText)\u{1}\(titleSize)\u{1}\(metaSize)\u{1}\(rightSize)\u{1}\(scale)\u{1}\(view.effectiveAppearance.name.rawValue)"
         guard key != textKey else { return }
         textKey = key
         var colors = (NSColor.labelColor.cgColor, NSColor.secondaryLabelColor.cgColor)
         view.effectiveAppearance.performAsCurrentDrawingAppearance { colors = (focused ? accentColor.cgColor : NSColor.labelColor.cgColor, NSColor.secondaryLabelColor.cgColor) }
-        let title = titleString, metaString = Self.fitted(metaText, width: metaSize.width, prefix: metaPrefix)
-        nonisolated(unsafe) let inputs = (Self.titleFont, Self.captionFont, colors.0, colors.1)
+        let title = titleString, metaString = Self.fitted(metaText, width: metaSize.width, prefix: "")
+        let cc = hasCC, dur = durationText
+        nonisolated(unsafe) let inputs = (Self.titleFont, Self.captionFont, Self.ccFont, Self.rightFont, colors.0, colors.1, accentColor.cgColor)
         textTask?.cancel()
         textTask = Task { [weak self] in
             let images = await Task.detached(priority: .userInitiated) {
-                (TextImage.render(title, font: inputs.0, color: inputs.2, size: titleSize, lines: 2, scale: scale),
-                 TextImage.render(metaString, font: inputs.1, color: inputs.3, size: metaSize, lines: 1, scale: scale))
+                (TextImage.render(title, font: inputs.0, color: inputs.4, size: titleSize, lines: 2, scale: scale),
+                 TextImage.render(metaString, font: inputs.1, color: inputs.5, size: metaSize, lines: 1, scale: scale),
+                 TextImage.renderRight(cc: cc, duration: dur, ccFont: inputs.2, durFont: inputs.3, ccColor: inputs.6, durColor: inputs.5, size: rightSize, scale: scale))
             }.value
             guard !Task.isCancelled, let self, self.textKey == key else { return }
             CATransaction.begin(); CATransaction.setDisableActions(true)
-            self.titleText.contents = images.0; self.meta.contents = images.1
+            self.titleText.contents = images.0; self.meta.contents = images.1; self.rightMeta.contents = images.2
             CATransaction.commit()
         }
     }
@@ -595,9 +743,10 @@ private final class CardView: NSView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect], owner: self))
     }
     override func mouseEntered(with event: NSEvent) { card?.hovered = true }
+    override func mouseMoved(with event: NSEvent) { card?.hoverMoved(to: convert(event.locationInWindow, from: nil)) }
     override func mouseExited(with event: NSEvent) { card?.hovered = false }
     override func layout() { super.layout(); card?.layout(in: bounds) }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); card?.applyAppearance() }
@@ -606,34 +755,6 @@ private final class CardView: NSView {
         guard let collection = superview as? FilmCollectionView, let card, let path = collection.indexPath(for: card), let coordinator = collection.coordinator, let movie = coordinator.movie(at: path.item) else { return false }
         coordinator.grid?.open(movie)
         return true
-    }
-}
-
-private final class Badge: CALayer {
-    private static let font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
-    private let label = CATextLayer()
-    var text = "" { didSet { label.string = text } }
-    var scale: CGFloat = 2 { didSet { label.contentsScale = scale } }
-    override init() {
-        super.init()
-        backgroundColor = NSColor(red: 0.03, green: 0.03, blue: 0.04, alpha: 0.78).cgColor
-        borderWidth = 1
-        borderColor = NSColor.white.withAlphaComponent(0.1).cgColor
-        cornerRadius = 4
-        cornerCurve = .continuous
-        label.font = Self.font
-        label.fontSize = Self.font.pointSize
-        label.foregroundColor = NSColor.white.cgColor
-        addSublayer(label)
-    }
-    override init(layer: Any) { super.init(layer: layer) }
-    required init?(coder: NSCoder) { fatalError() }
-    func place(at point: NSPoint, alignRight: Bool, fromTop: Bool = false) {
-        let measured = (text.isEmpty ? "0" : text as NSString).size(withAttributes: [.font: Self.font])
-        let textSize = NSSize(width: ceil(measured.width), height: ceil(measured.height))
-        let badge = NSSize(width: textSize.width + 10, height: textSize.height + 4)
-        frame = NSRect(x: alignRight ? point.x - badge.width : point.x, y: fromTop ? point.y - badge.height : point.y, width: badge.width, height: badge.height)
-        label.frame = NSRect(x: 5, y: 2, width: textSize.width, height: textSize.height)
     }
 }
 
@@ -647,7 +768,32 @@ private enum TextImage {
         style.lineBreakMode = lines == 1 ? .byTruncatingTail : .byWordWrapping
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
-        (string as NSString).draw(with: NSRect(origin: .zero, size: size), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: [.font: font, .foregroundColor: NSColor(cgColor: color) ?? .labelColor, .paragraphStyle: style])
+        let drawY: CGFloat = lines == 1 ? max(0, (size.height - ceil(font.ascender - font.descender)) / 2) : 0
+        (string as NSString).draw(with: NSRect(x: 0, y: drawY, width: size.width, height: size.height - drawY), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: [.font: font, .foregroundColor: NSColor(cgColor: color) ?? .labelColor, .paragraphStyle: style])
+        NSGraphicsContext.restoreGraphicsState()
+        return context.makeImage()
+    }
+    static func renderRight(cc: Bool, duration: String, ccFont: NSFont, durFont: NSFont, ccColor: CGColor, durColor: CGColor, size: NSSize, scale: CGFloat) -> CGImage? {
+        let width = Int((size.width * scale).rounded(.up)), height = Int((size.height * scale).rounded(.up))
+        guard (cc || !duration.isEmpty), width > 0, height > 0,
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.scaleBy(x: scale, y: scale)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        var x: CGFloat = 0
+        if cc {
+            let s = "CC" as NSString
+            let attrs: [NSAttributedString.Key: Any] = [.font: ccFont, .foregroundColor: NSColor(cgColor: ccColor) ?? .labelColor]
+            let measured = s.size(withAttributes: attrs)
+            s.draw(at: NSPoint(x: x, y: max(0, (size.height - measured.height) / 2)), withAttributes: attrs)
+            x += ceil(measured.width) + 6
+        }
+        if !duration.isEmpty {
+            let s = duration as NSString
+            let attrs: [NSAttributedString.Key: Any] = [.font: durFont, .foregroundColor: NSColor(cgColor: durColor) ?? .secondaryLabelColor]
+            let measured = s.size(withAttributes: attrs)
+            s.draw(at: NSPoint(x: x, y: max(0, (size.height - measured.height) / 2)), withAttributes: attrs)
+        }
         NSGraphicsContext.restoreGraphicsState()
         return context.makeImage()
     }

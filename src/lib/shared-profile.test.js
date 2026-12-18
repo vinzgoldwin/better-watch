@@ -27,6 +27,13 @@ test('concurrent device edits merge fields, persist resume, and preserve explici
     assert.throws(() => profile.change('marks', '__proto__', { favorite: true }));
     assert.throws(() => profile.import({ marks: { film: { favorite: 'yes' } } }));
     assert.deepEqual(profile.state.marks.film, { favorite: false, watchLater: true });
+    await profile.change('playlists', 'weekend', { name: ' Weekend Watch ', items: ['film', 'second', 'film'] });
+    assert.deepEqual(profile.state.playlists.weekend, { name: 'Weekend Watch', items: ['film', 'second'] });
+    const reloaded = new SharedProfile(profile.path); await reloaded.load();
+    assert.deepEqual(reloaded.state.playlists.weekend, { name: 'Weekend Watch', items: ['film', 'second'] });
+    await profile.change('playlists', 'weekend', null);
+    assert.equal(profile.state.playlists.weekend, undefined);
+    assert.throws(() => profile.change('playlists', 'bad', { name: '  ', items: [] }));
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

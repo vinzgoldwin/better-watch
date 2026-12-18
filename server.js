@@ -26,6 +26,7 @@ import { CatalogMetadata, applyMetadata } from './src/lib/catalog-metadata.js';
 import { ArtistPhotos } from './src/lib/artist-photos.js';
 import { Posters, applyPosters } from './src/lib/posters.js';
 import { applySeries } from './src/lib/series.js';
+import { spriteFfmpegArgs } from './src/lib/sprites.js';
 import {
   ENGLISH_SUB_COLLECTIONS,
   isEnglishSubtitleFile,
@@ -42,6 +43,7 @@ const LIBRARY_ROOT = process.env.LIBRARY_ROOT || '/Volumes/Ultra Touch';
 const CACHE_DIR = process.env.CACHE_DIR || join(LIBRARY_ROOT, '.better-watch-cache');
 const THUMB_DIR = join(CACHE_DIR, 'thumbs');
 const PREVIEW_DIR = join(CACHE_DIR, 'previews');
+const SPRITE_DIR = join(CACHE_DIR, 'sprites');
 const INDEX_PATH = join(CACHE_DIR, 'index.json');
 const ARTIST_DIR = join(CACHE_DIR, 'artists');
 const artistPhotos = new ArtistPhotos(ARTIST_DIR);
@@ -142,6 +144,13 @@ function getCachedLibrary(metadata, photos, posterIds) {
     gz
   };
   return libraryResponseCache;
+}
+
+function evictSmallFileCache(filePath) {
+  const entry = smallFileCache.get(filePath);
+  if (!entry) return;
+  smallFileCacheBytes -= entry.data.length;
+  smallFileCache.delete(filePath);
 }
 
 async function sendSmallFile(response, filePath, contentType, cacheControl) {
@@ -286,10 +295,18 @@ async function collectEnglishSubtitleKeys(dir, collection, found) {
 
 async function buildEnglishSubtitleCatalog(scope = '') {
   const keys = new Set();
+  let topEntries = [];
+  try {
+    topEntries = await readdir(LIBRARY_ROOT, { withFileTypes: true });
+  } catch {
+    return keys;
+  }
 
-  for (const collection of ENGLISH_SUB_COLLECTIONS) {
+  for (const top of topEntries) {
+    const collection = top.name.toLowerCase();
+    if (!top.isDirectory() || !ENGLISH_SUB_COLLECTIONS.has(collection)) continue;
     if (scope && scope.split('/')[0].toLowerCase() !== collection) continue;
-    const collectionPath = join(LIBRARY_ROOT, collection);
+    const collectionPath = join(LIBRARY_ROOT, top.name);
     let entries = [];
     try {
       entries = await readdir(collectionPath, { withFileTypes: true });
@@ -521,6 +538,45 @@ async function generatePosterCover(id, width, options) {
     } finally { await rm(`${path}.partial.jpg`, { force: true }); }
     return path;
   }, options);
+}
+
+async function generateSprite(movie, options) {
+  const path = join(SPRITE_DIR, `${movie.id}-v1.jpg`);
+  if (await cachedMedia(path)) return path;
+  return mediaQueue.enqueue(`sprite:${movie.id}`, async () => {
+    await mkdir(SPRITE_DIR, { recursive: true });
+    if (await cachedMedia(path)) return path;
+    const partial = `${path}.partial.jpg`;
+    try {
+      await run('ffmpeg', spriteFfmpegArgs(movie.path, movie.duration, partial));
+      await rename(partial, path);
+    } finally { await rm(partial, { force: true }); }
+    return path;
+  }, options);
+}
+
+async function savePosterFromFrame(movie, seconds) {
+  await mkdir(POSTER_DIR, { recursive: true });
+  const safeDuration = Number.isFinite(movie.duration) && movie.duration > 0 ? movie.duration : 0;
+  const target = Math.max(0, Math.min(seconds, Math.max(0, safeDuration - 0.5)));
+  const outPath = join(POSTER_DIR, `${movie.id}.jpg`);
+  const partial = `${outPath}.partial.jpg`;
+  try {
+    await run('ffmpeg', [
+      '-hide_banner', '-loglevel', 'error', '-y',
+      '-ss', String(target), '-i', movie.path,
+      '-frames:v', '1',
+      '-vf', "crop=w='trunc(min(iw,ih*16/9)/2)*2':h='trunc(min(ih,iw*9/16)/2)*2',scale=w='min(1280,iw)':h='min(720,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
+      '-q:v', '2',
+      partial
+    ]);
+    await rename(partial, outPath);
+  } finally { await rm(partial, { force: true }); }
+  const variants = [outPath, join(THUMB_DIR, `${movie.id}-poster-480.jpg`), join(THUMB_DIR, `${movie.id}-poster-960.jpg`)];
+  await Promise.all(variants.slice(1).map((file) => rm(file, { force: true })));
+  variants.forEach(evictSmallFileCache);
+  posters.invalidate();
+  libraryResponseCache = null;
 }
 
 async function buildThumb(filePath, id, duration) {
@@ -867,6 +923,38 @@ async function serveStatic(request, response) {
     return;
   }
 
+  if (requestPath.startsWith('/sprites/')) {
+    const id = requestPath.slice('/sprites/'.length).replace(/\.jpg$/, '');
+    if (!/^[\w-]+$/.test(id)) {
+      response.writeHead(404);
+      response.end('Not found');
+      return;
+    }
+    let spritePath = join(SPRITE_DIR, `${id}-v1.jpg`);
+    if (!existsSync(spritePath)) {
+      const movie = moviesById.get(id);
+      if (!movie) {
+        response.writeHead(404);
+        response.end('Not found');
+        return;
+      }
+      await drivePower.hold(response);
+      try {
+        const controller = new AbortController();
+        response.once('close', () => controller.abort());
+        spritePath = await generateSprite(movie, { priority: 1, signal: controller.signal });
+        if (response.destroyed) return;
+      } catch {
+        if (response.destroyed) return;
+        response.writeHead(503, { 'cache-control': 'no-store' });
+        response.end('Storyboard generation failed');
+        return;
+      }
+    }
+    await sendSmallFile(response, spritePath, 'image/jpeg', 'public, max-age=31536000');
+    return;
+  }
+
   if (requestPath.startsWith('/posters/')) {
     const id = requestPath.slice('/posters/'.length).replace(/\.jpg$/, '');
     let posterPath = join(POSTER_DIR, `${id}.jpg`);
@@ -950,7 +1038,7 @@ function warmMoviePlayback(movie) {
 async function handleApi(request, response) {
   const url = new URL(request.url, `http://${request.headers.host}`);
 
-  if (url.pathname === '/api/library' || /^\/api\/(playback|subtitles|preview|rescan|delete)(?:\/|$)/.test(url.pathname)) {
+  if (url.pathname === '/api/library' || /^\/api\/(playback|subtitles|preview|rescan|delete|metadata|posters)(?:\/|$)/.test(url.pathname)) {
     await drivePower.hold(response);
   }
 
@@ -977,16 +1065,55 @@ async function handleApi(request, response) {
     } catch (error) { sendJson(response, 400, { error: error.message }); }
     return;
   }
-  const profileItem = /^\/api\/profile\/(marks|positions|artistMarks)\/([^/]+)$/.exec(url.pathname);
-  if (profileItem && request.method === 'POST') {
+  const profileItem = /^\/api\/profile\/(marks|positions|artistMarks|playlists)\/([^/]+)$/.exec(url.pathname);
+  if (profileItem && (request.method === 'POST' || (profileItem[1] === 'playlists' && request.method === 'DELETE'))) {
     try {
       const id = decodeURIComponent(profileItem[2]);
       const previous = profile.state.positions[id]?.seconds;
-      await profile.change(profileItem[1], id, await readJsonBody(request));
+      const body = request.method === 'DELETE' ? null : await readJsonBody(request);
+      await profile.change(profileItem[1], id, body);
       // Advancing playback protects even a fully buffered movie. Repeated paused
       // positions (including older Mac clients) must not keep the motor running.
       if (profileItem[1] === 'positions' && profile.state.positions[id]?.seconds !== previous) await drivePower.touch();
       sendJson(response, 200, { ok: true });
+    } catch (error) { sendJson(response, 400, { error: error.message }); }
+    return;
+  }
+
+  const metadataRoute = /^\/api\/metadata\/([^/]+)$/.exec(url.pathname);
+  if (metadataRoute && request.method === 'POST') {
+    const id = decodeURIComponent(metadataRoute[1]);
+    if (!moviesById.has(id)) { sendJson(response, 404, { error: 'Movie not found' }); return; }
+    try {
+      await catalogMetadata.updateMovie(id, await readJsonBody(request));
+      libraryResponseCache = null;
+      sendJson(response, 200, { ok: true });
+    } catch (error) { sendJson(response, 400, { error: error.message }); }
+    return;
+  }
+
+  const posterRoute = /^\/api\/posters\/([^/]+)$/.exec(url.pathname);
+  if (posterRoute && (request.method === 'POST' || request.method === 'DELETE')) {
+    const id = decodeURIComponent(posterRoute[1]);
+    const movie = moviesById.get(id);
+    if (!movie) { sendJson(response, 404, { error: 'Movie not found' }); return; }
+    try {
+      if (request.method === 'DELETE') {
+        const variants = [join(POSTER_DIR, `${id}.jpg`), join(THUMB_DIR, `${id}-poster-480.jpg`), join(THUMB_DIR, `${id}-poster-960.jpg`)];
+        await Promise.all(variants.map((file) => rm(file, { force: true })));
+        variants.forEach(evictSmallFileCache);
+        posters.invalidate();
+        libraryResponseCache = null;
+        sendJson(response, 200, { ok: true });
+      } else {
+        const { seconds } = await readJsonBody(request);
+        if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) {
+          sendJson(response, 400, { error: 'Choose a valid timestamp.' });
+          return;
+        }
+        await savePosterFromFrame(movie, seconds);
+        sendJson(response, 200, { ok: true, thumbnail: `/posters/${id}.jpg` });
+      }
     } catch (error) { sendJson(response, 400, { error: error.message }); }
     return;
   }

@@ -18,13 +18,13 @@ test('curated metadata overrides titles, artists, categories and folder names by
     assert.deepEqual(applyMetadata(movies, (await metadata.current()).movies), movies);
 
     await writeFile(path, JSON.stringify({ movies: {
-      a: { title: 'Clean A', categories: ['Office'], releaseDate: '2021-02-03', studio: ' MissaX ', series: ' The Cure ', part: 2, ignored: true },
-      b: { title: '', artists: 'nobody', categories: [1], releaseDate: '2021-02-30', studio: ' ', series: 3, part: 0 }
+      a: { title: 'Clean A', description: ' A short synopsis. ', categories: ['Office'], releaseDate: '2021-02-03', studio: ' MissaX ', series: ' The Cure ', part: 2, ignored: true },
+      b: { title: '', description: '  ', artists: 'nobody', categories: [1], releaseDate: '2021-02-30', studio: ' ', series: 3, part: 0 }
     }, folders: { 't7/Im Here': "I'm Here", 't7/Blank': ' ' } }));
     const current = await metadata.current();
     assert.deepEqual(current.folders, { 't7/Im Here': "I'm Here" });
     const [a, b] = applyMetadata(movies, current.movies);
-    assert.deepEqual(a, { id: 'a', relativePath: 't7/A/a.mp4', title: 'Clean A', artists: [], categories: ['Office'], releaseDate: '2021-02-03', studio: 'MissaX', series: 'The Cure', part: 2 });
+    assert.deepEqual(a, { id: 'a', relativePath: 't7/A/a.mp4', title: 'Clean A', description: 'A short synopsis.', artists: [], categories: ['Office'], releaseDate: '2021-02-03', studio: 'MissaX', series: 'The Cure', part: 2 });
     assert.equal(b, movies[1]);
 
     await writeFile(path, '{ broken');
@@ -69,4 +69,40 @@ test('t7 performer folders are artists alongside scene cast', () => {
   assert.deepEqual(scene.artists, ['Katrina Colt', 'Nicole Doshi', 'Seth Gamble']);
   assert.deepEqual(prefixed.artists, ['Lily LaBeau']);
   assert.deepEqual(group.artists, ['Donny Sins', 'Lily Larimar']);
+});
+
+test('updateMovie saves metadata overrides atomically and clears removed fields', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'better-watch-meta-edit-'));
+  try {
+    const path = join(dir, 'metadata.json');
+    const metadata = new CatalogMetadata(path);
+    await metadata.updateMovie('film1', {
+      title: 'Edited Title',
+      studio: 'MissaX',
+      releaseDate: '2024-05-01',
+      artists: ['Jane Doe', 'Jane Doe'],
+      categories: ['Drama', 'Office'],
+      description: 'Updated synopsis',
+      series: 'Night Shift',
+      part: 2
+    });
+    const saved = (await new CatalogMetadata(path).current()).movies.get('film1');
+    assert.deepEqual(saved, {
+      title: 'Edited Title',
+      studio: 'MissaX',
+      releaseDate: '2024-05-01',
+      artists: ['Jane Doe'],
+      categories: ['Drama', 'Office'],
+      description: 'Updated synopsis',
+      series: 'Night Shift',
+      part: 2
+    });
+    await metadata.updateMovie('film1', { description: null, part: null, series: '' });
+    const cleared = (await metadata.current()).movies.get('film1');
+    assert.equal(cleared.description, undefined);
+    assert.equal(cleared.part, undefined);
+    assert.equal(cleared.series, '');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

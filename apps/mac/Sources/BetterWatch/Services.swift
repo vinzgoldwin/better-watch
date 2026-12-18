@@ -23,6 +23,16 @@ enum API {
         }
         return data
     }
+    static func raw(_ path: String, json: Data, method: String = "POST") async throws -> Data {
+        var r = URLRequest(url: url(path)); r.httpMethod = method
+        r.httpBody = json; r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let (data, response) = try await session.data(for: r)
+        guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode) else {
+            let message = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
+            throw ServiceError(message: message ?? "The library couldn’t complete this request. Check the connection and try again.")
+        }
+        return data
+    }
 }
 // Process work never blocks the main actor. Commands are fixed, not assembled from library metadata.
 enum Remote {
@@ -102,6 +112,10 @@ actor Covers {
         guard let prefetching, prefetching.paths == paths else { return }
         prefetching.task.cancel(); self.prefetching = nil
     }
+    func invalidate(_ path: String?) {
+        guard let path else { return }
+        cache.removeObject(forKey: path as NSString)
+    }
     func clear() { prefetching?.task.cancel(); prefetching = nil; cache.removeAllObjects() }
     private func image(_ path: String, priority: TaskPriority) async throws -> NSImage {
         if let hit = cache.object(forKey: path as NSString) { return hit }
@@ -135,7 +149,7 @@ actor Covers {
     private static func download(_ path: String) async throws -> (NSImage, Int) {
         let data: Data
         var strip = false
-        do { data = try await API.data(path + "?quality=cover&width=480") }
+        do { data = try await API.data(path + "?quality=cover&width=960") }
         catch {
             try Task.checkCancellation()
             // A cached strip still gives an identifiable cover when a source is unavailable.
@@ -143,7 +157,7 @@ actor Covers {
         }
         try Task.checkCancellation()
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let decoded = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways:true, kCGImageSourceThumbnailMaxPixelSize:strip ? 1440 : 480, kCGImageSourceCreateThumbnailWithTransform:true, kCGImageSourceShouldCacheImmediately:true] as CFDictionary) else { throw ServiceError(message: "Cover unavailable") }
+              let decoded = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways:true, kCGImageSourceThumbnailMaxPixelSize:strip ? 1440 : 960, kCGImageSourceCreateThumbnailWithTransform:true, kCGImageSourceShouldCacheImmediately:true] as CFDictionary) else { throw ServiceError(message: "Cover unavailable") }
         let frameWidth = min(decoded.width, Int(Double(decoded.height) * 16 / 9))
         let cg = strip ? (decoded.cropping(to: CGRect(x:0,y:0,width:frameWidth,height:decoded.height)) ?? decoded) : decoded
         return (NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height)), cg.bytesPerRow * cg.height)
@@ -160,6 +174,36 @@ actor Portraits {
         cache.setObject(image, forKey: path as NSString)
         return image
     }
+}
+actor Sprites {
+    static let shared = Sprites()
+    private let cache = NSCache<NSString, CGImage>()
+    private var fetches: [String: Task<CGImage, Error>] = [:]
+    init() { cache.countLimit = 120 }
+    func cached(_ id: String) -> CGImage? { cache.object(forKey: id as NSString) }
+    func image(_ id: String) async throws -> CGImage {
+        if let hit = cache.object(forKey: id as NSString) { return hit }
+        let task: Task<CGImage, Error>
+        if let existing = fetches[id] {
+            task = existing
+        } else {
+            task = Task.detached(priority: .utility) {
+                let data = try await API.data("/sprites/\(id).jpg")
+                try Task.checkCancellation()
+                guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+                      let cg = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+                    throw ServiceError(message: "Storyboard unavailable")
+                }
+                return cg
+            }
+            fetches[id] = task
+        }
+        defer { fetches[id] = nil }
+        let cg = try await task.value
+        cache.setObject(cg, forKey: id as NSString)
+        return cg
+    }
+    func clear() { fetches.values.forEach { $0.cancel() }; fetches = [:]; cache.removeAllObjects() }
 }
 @MainActor final class Preview: ObservableObject {
     var volume: Float = 0.4

@@ -7,6 +7,10 @@ export class Posters {
     this.ids = new Set();
   }
 
+  invalidate() {
+    this.version = null;
+  }
+
   async current() {
     const version = await stat(this.dir).then((stats) => `${stats.mtimeMs}`, () => null);
     if (version === this.version) return this.ids;

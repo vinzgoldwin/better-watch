@@ -23,19 +23,29 @@ enum API {
         }
         return data
     }
+    static func raw(_ path: String, json: Data, method: String = "POST") async throws -> Data {
+        var request = URLRequest(url: url(path)); request.httpMethod = method
+        request.httpBody = json; request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let (data, response) = try await session.data(for: request)
+        guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode) else {
+            let error = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
+            throw ServiceError(message: error ?? "Could not connect. Check Tailscale and your server.")
+        }
+        return data
+    }
 }
 
 actor MobileCovers {
     static let shared = MobileCovers()
     private let cache = NSCache<NSString, UIImage>()
-    init() { cache.totalCostLimit = 48 * 1024 * 1024; cache.countLimit = 160 }
+    init() { cache.totalCostLimit = 96 * 1024 * 1024; cache.countLimit = 180 }
     func image(_ path: String) async throws -> UIImage {
-        let url = API.url(path + "?quality=cover&width=480").absoluteString
+        let url = API.url(path + "?quality=cover&width=960").absoluteString
         if let image = cache.object(forKey: url as NSString) { return image }
         let data = try await API.data(url)
         try Task.checkCancellation()
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 480] as CFDictionary) else { throw ServiceError(message: "Cover unavailable") }
+              let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 960] as CFDictionary) else { throw ServiceError(message: "Cover unavailable") }
         let image = UIImage(cgImage: cg)
         cache.setObject(image, forKey: url as NSString, cost: cg.bytesPerRow * cg.height)
         return image
@@ -52,5 +62,22 @@ actor MobilePortraits {
         guard let image = UIImage(data: data) else { throw ServiceError(message: "Photo unavailable") }
         cache.setObject(image, forKey: path as NSString)
         return image
+    }
+}
+
+actor MobileSprites {
+    static let shared = MobileSprites()
+    private let cache = NSCache<NSString, CGImage>()
+    init() { cache.countLimit = 80 }
+    func image(_ id: String) async throws -> CGImage {
+        if let hit = cache.object(forKey: id as NSString) { return hit }
+        let data = try await API.data("/sprites/\(id).jpg")
+        try Task.checkCancellation()
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let cg = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            throw ServiceError(message: "Storyboard unavailable")
+        }
+        cache.setObject(cg, forKey: id as NSString)
+        return cg
     }
 }
