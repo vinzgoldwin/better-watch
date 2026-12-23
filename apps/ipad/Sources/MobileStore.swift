@@ -25,6 +25,7 @@ import SwiftUI
     @Published var loading = false
     @Published var artistsVisible = false
     private var filterTask: Task<Void, Never>?
+    private var storageTask: Task<Void, Never>?
     private var requestedPlayback: Movie?
     private var allSeriesIDs: Set<String> = []
     private var allArtistIndex = ArtistIndex()
@@ -122,7 +123,11 @@ import SwiftUI
         guard !loading else { return }
         loading = true; error = nil
         do {
-            async let storage = try? JSONDecoder().decode(DriveStorage.self, from: API.data("/api/storage"))
+            storageTask?.cancel()
+            storageTask = Task {
+                let storage = try? JSONDecoder().decode(DriveStorage.self, from: await API.data("/api/storage"))
+                if !Task.isCancelled { self.storage = storage }
+            }
             let data = try await API.data("/api/library")
             let library = try await Task.detached { try JSONDecoder().decode(Library.self, from: data) }.value
             movies = library.movies; directories = library.directories; folderTitles = library.folderTitles ?? [:]; artistPhotos = library.artistPhotos ?? [:]; artistScope = nil
@@ -130,7 +135,6 @@ import SwiftUI
             folderCounts = Dictionary(movies.map { ($0.topFolder, 1) }, uniquingKeysWith: +)
             folderPreviews = FolderPreview.build(movies: movies, artistPhotos: artistPhotos)
             allArtistIndex = ArtistIndex(movies)
-            self.storage = await storage
             try await SharedLibrary.shared.connect(localMarks: [:]); filter()
         } catch { self.error = error.localizedDescription }
         loading = false

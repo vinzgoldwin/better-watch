@@ -48,11 +48,17 @@ class PlaybackSession(context: Context, val movie: Movie, private val library: L
     private var timer: Job? = null
     private var fallback = false
     private var closed = false
+    private var startAtKeyframe = false
     var completed by mutableStateOf(false); private set
     private var lastSave = 0L
     init {
         player.addListener(object : Player.Listener {
             override fun onRenderedFirstFrame() { videoReady = true }
+            override fun onTracksChanged(tracks: Tracks) {
+                if (!startAtKeyframe || tracks.isEmpty) return
+                startAtKeyframe = false
+                player.setSeekParameters(SeekParameters.PREVIOUS_SYNC); player.seekTo(player.currentPosition)
+            }
             override fun onIsPlayingChanged(isPlaying: Boolean) { paused = !player.playWhenReady }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) { paused = !playWhenReady; if (!playWhenReady) save() }
             override fun onPlaybackStateChanged(state: Int) {
@@ -72,7 +78,7 @@ class PlaybackSession(context: Context, val movie: Movie, private val library: L
                 val result = MediaDescription.parse(library.request("/api/playback/${movie.id}"))
                 ensureActive(); media = result
                 subtitle = result.subtitles.firstOrNull { it.language in listOf("en", "eng") }?.id ?: "off"
-                load(result.direct ?: result.hls, library.position(movie.id), true)
+                load(result.direct ?: result.hls, library.position(movie.id), true, keyframe = true)
             } catch (e: Exception) { if (e is CancellationException) throw e; android.util.Log.e("BetterWatch", "Preparing playback failed", e); error = "Could not prepare playback. Check your connection."; loading = false }
         }
         timer = scope.launch(Dispatchers.Main.immediate) {
@@ -85,9 +91,9 @@ class PlaybackSession(context: Context, val movie: Movie, private val library: L
             }
         }
     }
-    private fun load(path: String, start: Double, autoplay: Boolean) {
+    private fun load(path: String, start: Double, autoplay: Boolean, keyframe: Boolean = false) {
         if (closed) return
-        loading = true; videoReady = false; error = null; completed = false
+        loading = true; videoReady = false; error = null; completed = false; startAtKeyframe = keyframe && start > 0
         val description = media ?: return
         val selected = description.subtitles.firstOrNull { it.id == subtitle }
         val subtitles = selected?.let { listOf(MediaItem.SubtitleConfiguration.Builder(android.net.Uri.parse(library.url(it.url))).setMimeType(MimeTypes.TEXT_VTT).setLanguage(it.language).setLabel(it.title).setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()) } ?: emptyList()

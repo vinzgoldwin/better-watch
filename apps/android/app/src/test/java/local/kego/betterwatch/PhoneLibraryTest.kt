@@ -6,6 +6,8 @@ import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.input.key.Key
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.junit.*
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -61,6 +63,25 @@ class PhoneLibraryTest {
             compose.onNode(hasText("Film 04") and hasAnyAncestor(isDialog())).assertExists()
             compose.onNode(hasText("Film 03") and hasAnyAncestor(isDialog())).assertDoesNotExist()
         }
+    }
+
+    @Test fun resumeStartsAtThePreviousKeyframe() {
+        fun savePosition(seconds: Double) = okhttp3.OkHttpClient().newCall(okhttp3.Request.Builder().url("http://127.0.0.1:3399/api/profile/positions/direct")
+            .post("{\"seconds\":$seconds,\"duration\":90}".toRequestBody("application/json".toMediaType())).build()).execute().close()
+        ApplicationProvider.getApplicationContext<Context>().getSharedPreferences("library", 0).edit()
+            .putString("server", "http://127.0.0.1:3399").commit()
+        savePosition(30.0)
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use {
+                compose.waitUntil(20_000) { compose.onAllNodesWithTag("movie-direct").fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty() }
+                compose.onNodeWithTag("movie-direct").performClick()
+                compose.onNodeWithTag("play-film").performClick()
+                compose.waitUntil(10_000) { compose.onAllNodesWithContentDescription("Pause").fetchSemanticsNodes().isNotEmpty() }
+                fun position() = compose.onNodeWithTag("playback-position").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.ProgressBarRangeInfo].current
+                compose.waitUntil(10_000) { position() > 0f }
+                Assert.assertTrue("resumed at ${position()}", position() in 24.9f..27f)
+            }
+        } finally { savePosition(0.0) }
     }
 
     @Test fun pausedControlsHideAndQuickSeekingKeepsThemHidden() {
