@@ -110,7 +110,7 @@ static void eventWakeup(void *context) {
     dispatch_async(_engine, ^{
         self->_mpv = mpv_create();
         if (!self->_mpv) { [self fail:@"Could not create the playback engine."]; return; }
-        NSDictionary *options = @{@"vo":@"libmpv", @"hwdec":@"no", @"config":@"no", @"terminal":@"no", @"input-default-bindings":@"no", @"input-vo-keyboard":@"no", @"osc":@"no", @"osd-level":@"0", @"keep-open":@"yes", @"idle":@"yes", @"cache":@"yes", @"cache-on-disk":@"no", @"demuxer-max-bytes":@"1GiB", @"demuxer-max-back-bytes":@"256MiB", @"demuxer-readahead-secs":@"600", @"cache-secs":@"600", @"cache-pause-initial":@"no", @"cache-pause-wait":@"0.2", @"network-timeout":@"15", @"stream-lavf-o":@"reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=2,multiple_requests=1", @"slang":@"en,eng,english", @"sub-auto":@"no", @"audio-display":@"no", @"pause":paused ? @"yes" : @"no", @"volume":[NSString stringWithFormat:@"%f",volume], @"start":[NSString stringWithFormat:@"%f",start]};
+        NSDictionary *options = @{@"vo":@"libmpv", @"hwdec":@"no", @"config":@"no", @"terminal":@"no", @"input-default-bindings":@"no", @"input-vo-keyboard":@"no", @"osc":@"no", @"osd-level":@"0", @"keep-open":@"yes", @"hr-seek":@"no", @"idle":@"yes", @"cache":@"yes", @"cache-on-disk":@"no", @"demuxer-max-bytes":@"1GiB", @"demuxer-max-back-bytes":@"256MiB", @"demuxer-readahead-secs":@"600", @"cache-secs":@"600", @"cache-pause-initial":@"no", @"cache-pause-wait":@"0.2", @"network-timeout":@"15", @"stream-lavf-o":@"reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=2,multiple_requests=1", @"slang":@"en,eng,english", @"sub-auto":@"no", @"audio-display":@"no", @"pause":paused ? @"yes" : @"no", @"volume":[NSString stringWithFormat:@"%f",volume], @"start":[NSString stringWithFormat:@"%f",start]};
         for (NSString *key in options) {
             int result = mpv_set_option_string(self->_mpv, key.UTF8String, [options[key] UTF8String]);
             if (result < 0) { [self fail:[NSString stringWithFormat:@"Playback option %@: %s", key, mpv_error_string(result)]]; return; }
@@ -118,9 +118,6 @@ static void eventWakeup(void *context) {
         int result = mpv_initialize(self->_mpv);
         if (result < 0) { [self fail:@(mpv_error_string(result))]; return; }
         [self startObserving];
-        const char *loadArgs[] = {"loadfile", url.UTF8String, "replace", NULL};
-        int loadResult = mpv_command_async(self->_mpv, 0, loadArgs);
-        if (loadResult < 0) { [self fail:@(mpv_error_string(loadResult))]; return; }
         dispatch_async(dispatch_get_main_queue(), ^{
             if (self->_closed) return;
             if (!self->_glContext) { if (self->_snapshot) self->_snapshot(@{@"error":@"Could not create the video surface."}); return; }
@@ -139,6 +136,7 @@ static void eventWakeup(void *context) {
             if (result < 0) { if (self->_snapshot) self->_snapshot(@{@"error":@(mpv_error_string(result))}); return; }
             atomic_store(&self->_frameQueued, true);
             [self redraw];
+            [self command:@[@"loadfile", url, @"replace"]];
         });
     });
     return self;

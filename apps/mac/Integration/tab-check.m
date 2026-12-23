@@ -121,6 +121,19 @@ static BOOL checkTabs(NSArray<TabProbe *> *tabs) {
     return YES;
 }
 
+static BOOL checkDelayedSurface(NSWindow *window, NSString *fixture) {
+    TabProbe *tab = makeTab(fixture, 1);
+    [window.contentView addSubview:tab.view];
+    [tab.view setActive:YES];
+    [NSThread sleepForTimeInterval:1];
+    BOOL loaded = waitFor(tab, 10, ^BOOL { return [tab.snapshot[@"loaded"] boolValue] && [tab.snapshot[@"track-list"] count] > 0; });
+    BOOL video = waitFor(tab, 3, ^BOOL { return selectedTrack(tab, @"video") > 0 && tab.snapshot[@"video-params"]; });
+    [tab.view shutdown];
+    REQUIRE(loaded, "a film opened during a busy main thread did not load");
+    REQUIRE(video, "a film opened during a busy main thread lost its video");
+    return YES;
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc != 2) { fprintf(stderr, "Usage: tab-check fixture.mkv\n"); return 1; }
@@ -136,6 +149,7 @@ int main(int argc, char **argv) {
             [tab.view setActive:NO];
         }
         BOOL passed = checkTabs(tabs);
+        passed = checkDelayedSurface(window, fixture) && passed;
         NSMutableArray<NSNumber *> *counts = [NSMutableArray array];
         for (TabProbe *tab in tabs) {
             [counts addObject:@(tab.snapshotCount)];
@@ -153,7 +167,7 @@ int main(int argc, char **argv) {
         }
         if (closing.snapshotCount != 0) { fprintf(stderr, "FAIL: a tab closed during loading published state\n"); passed = NO; }
         [window close];
-        if (passed) printf("Three retained video views: switching, idle backgrounds, track retention, and shutdown passed\n");
+        if (passed) printf("Three retained video views: switching, idle backgrounds, track retention, delayed surface, and shutdown passed\n");
         return passed ? 0 : 1;
     }
 }
