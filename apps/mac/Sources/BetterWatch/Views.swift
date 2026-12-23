@@ -34,7 +34,7 @@ struct RootView: View {
     @State private var artistColumns = 1
     @FocusState private var artistsFocused: Bool
     @FocusState private var sidebarFocus: SidebarItem?
-    @State private var toolsFrame = CGRect.zero
+    @State private var toolsOpen = false
     private var showsTabRow: Bool { !store.playbacks.isEmpty && !(isFullscreen && store.playback != nil) }
     private var content: some View {
         VStack(spacing: 0) {
@@ -256,7 +256,7 @@ struct RootView: View {
                 if store.syncPaused && store.phase == .running {
                     Label("Sync paused", systemImage: "arrow.triangle.2.circlepath").font(.caption).foregroundStyle(.secondary).help("Reconnecting to sync lists and progress")
                 }
-                Button { showTools() } label: {
+                Button { toolsOpen.toggle() } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "gearshape").font(.system(size: 12, weight: .medium))
                         Text("Tools").font(.system(size: 12.5, weight: .medium))
@@ -264,7 +264,7 @@ struct RootView: View {
                         Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary)
                     }.foregroundStyle(.secondary).padding(.horizontal, 8).frame(height: 28).background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.white.opacity(0.04))).contentShape(Rectangle())
                 }.buttonStyle(QuietButtonStyle(radius: 6))
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { toolsFrame = $0 }
+                    .popover(isPresented: $toolsOpen, arrowEdge: .top) { toolsPicker.presentationBackground(raised) }
             }
             .padding(10)
             .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(0.03)))
@@ -272,20 +272,19 @@ struct RootView: View {
         }
         .background(sidebarInk.ignoresSafeArea(.all))
     }
-    private func showTools() {
-        guard let view = NSApp.keyWindow?.contentView else { return }
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-        for (index, group) in store.tools.enumerated() {
-            if index > 0 { menu.addItem(.separator()) }
-            for tool in group {
-                let item = MenuAction(tool.title, run: tool.run)
-                item.isEnabled = tool.enabled
-                menu.addItem(item)
+    private var toolsPicker: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(Array(store.tools.enumerated()), id: \.offset) { _, group in
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(group, id: \.title) { tool in
+                        Button { toolsOpen = false; tool.run() } label: {
+                            HStack { Text(tool.title).lineLimit(1); Spacer() }
+                                .padding(.horizontal, 8).frame(height: 28).contentShape(Rectangle())
+                        }.buttonStyle(QuietButtonStyle()).disabled(!tool.enabled)
+                    }
+                }
             }
-        }
-        let origin = NSPoint(x: toolsFrame.minX, y: toolsFrame.minY - 4)
-        menu.popUp(positioning: nil, at: view.isFlipped ? origin : NSPoint(x: origin.x, y: view.bounds.height - origin.y), in: view)
+        }.padding(8).frame(width: 250)
     }
     private enum SidebarItem: Hashable { case list(SavedList), artists, playlist(String), folder(String) }
     private var running: Bool { store.phase == .running }
