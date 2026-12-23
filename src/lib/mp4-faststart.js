@@ -1,5 +1,11 @@
 import { open } from 'node:fs/promises';
+import { promisify } from 'node:util';
+import { deflate } from 'node:zlib';
 
+const compress = promisify(deflate);
+const COMPRESSION = { level: 1, chunkSize: 1024 * 1024 };
+const MIN_COMPACT_MOOV_BYTES = 256 * 1024;
+const COMPACT_HEADER_BYTES = 40;
 const MAX_MOOV_BYTES = 32 * 1024 * 1024;
 const MAX_CACHE_BYTES = 64 * 1024 * 1024;
 const MAX_CACHE_ENTRIES = 24;
@@ -131,47 +137,95 @@ export function patchMoovOffsets(buffer, shiftedStart, shiftedEnd, delta) {
   return patchedTables > 0 ? buffer : null;
 }
 
-export async function buildFaststartPlan(path, fileSize) {
+async function findIndex(handle, fileSize) {
   if (!Number.isSafeInteger(fileSize) || fileSize < 32) return null;
+  const scratch = Buffer.allocUnsafe(16);
+  const mdats = [];
+  let offset = 0;
+  let moov = null;
+  for (let i = 0; i < MAX_TOP_BOXES && offset < fileSize; i++) {
+    const box = await readBoxHeader(handle, offset, fileSize, scratch);
+    if (!box || box.type === 'moof' || box.type === 'sidx') return null;
+    if (i === 0 && box.type !== 'ftyp') return null;
+    if (box.type === 'mdat') mdats.push(box);
+    if (box.type === 'moov') {
+      if (moov) return null;
+      moov = box;
+    }
+    offset += box.size;
+  }
+  if (offset !== fileSize || !mdats.length || !moov || moov.size > MAX_MOOV_BYTES) return null;
+  return { moov, mdats };
+}
+
+export async function buildFaststartPlan(path, fileSize) {
   const handle = await open(path, 'r');
   try {
-    const scratch = Buffer.allocUnsafe(16);
-    let offset = 0;
-    let firstMdat = null;
-    let moov = null;
+    const index = await findIndex(handle, fileSize);
+    if (!index || index.moov.offset < index.mdats[0].offset) return null;
+    const { moov, mdats: [firstMdat] } = index;
+    const buffer = Buffer.allocUnsafe(moov.size);
+    if (!(await readExact(handle, buffer, moov.offset))) return null;
+    if (!patchMoovOffsets(buffer, firstMdat.offset, moov.offset, moov.size)) return null;
+    return arrange(fileSize, moov, firstMdat.offset, buffer);
+  } finally {
+    await handle.close();
+  }
+}
 
-    for (let i = 0; i < MAX_TOP_BOXES && offset < fileSize; i++) {
-      const box = await readBoxHeader(handle, offset, fileSize, scratch);
-      if (!box) return null;
-      if (i === 0 && box.type !== 'ftyp') return null;
-      if (box.type === 'moof' || box.type === 'sidx') return null;
-      if (box.type === 'mdat' && !firstMdat) firstMdat = box;
-      if (box.type === 'moov') {
-        if (moov) return null;
-        if (!firstMdat) return null;
-        moov = box;
-      }
-      offset += box.size;
-    }
+function arrange(fileSize, moov, insertAt, index) {
+  const moovEnd = moov.offset + moov.size;
+  const segments = [];
+  let size = 0;
+  const append = (length, source) => {
+    if (length > 0) segments.push({ start: size, end: size += length, ...source });
+  };
+  append(insertAt, { kind: 'file', fileOffset: 0 });
+  append(index.length, { kind: 'buffer', buffer: index });
+  append(moov.offset - insertAt, { kind: 'file', fileOffset: insertAt });
+  append(fileSize - moovEnd, { kind: 'file', fileOffset: moovEnd });
+  return { size, moovBytes: index.length, segments };
+}
 
-    if (offset !== fileSize || !firstMdat || !moov) return null;
-    if (moov.offset <= firstMdat.offset || moov.size > MAX_MOOV_BYTES) return null;
+function compactIndex(data, uncompressedSize, size) {
+  const index = Buffer.alloc(size);
+  const moovSize = COMPACT_HEADER_BYTES + data.length;
+  index.writeUInt32BE(moovSize, 0);
+  index.write('moov', 4, 'ascii');
+  index.writeUInt32BE(moovSize - 8, 8);
+  index.write('cmov', 12, 'ascii');
+  index.writeUInt32BE(12, 16);
+  index.write('dcomzlib', 20, 'ascii');
+  index.writeUInt32BE(moovSize - 28, 28);
+  index.write('cmvd', 32, 'ascii');
+  index.writeUInt32BE(uncompressedSize, 36);
+  data.copy(index, COMPACT_HEADER_BYTES);
+  index.writeUInt32BE(size - moovSize, moovSize);
+  index.write('free', moovSize + 4, 'ascii');
+  return index;
+}
 
-    const moovBuffer = Buffer.allocUnsafe(moov.size);
-    if (!(await readExact(handle, moovBuffer, moov.offset))) return null;
-    if (!patchMoovOffsets(moovBuffer, firstMdat.offset, moov.offset, moov.size)) return null;
+export async function buildCompactPlan(path, fileSize) {
+  const handle = await open(path, 'r');
+  try {
+    const found = await findIndex(handle, fileSize);
+    if (!found || found.moov.size < MIN_COMPACT_MOOV_BYTES) return null;
+    const { moov, mdats } = found;
+    const leading = moov.offset < mdats[0].offset;
+    if (!leading && mdats.at(-1).offset > moov.offset) return null;
+    const original = Buffer.allocUnsafe(moov.size);
+    if (!(await readExact(handle, original, moov.offset))) return null;
 
-    const segments = [];
-    if (firstMdat.offset > 0) {
-      segments.push({ start: 0, end: firstMdat.offset, kind: 'file', fileOffset: 0 });
-    }
-    segments.push({ start: firstMdat.offset, end: firstMdat.offset + moov.size, kind: 'buffer', buffer: moovBuffer });
-    segments.push({ start: firstMdat.offset + moov.size, end: moov.offset + moov.size, kind: 'file', fileOffset: firstMdat.offset });
-    if (moov.offset + moov.size < fileSize) {
-      segments.push({ start: moov.offset + moov.size, end: fileSize, kind: 'file', fileOffset: moov.offset + moov.size });
-    }
-
-    return { size: fileSize, moovBytes: moov.size, segments };
+    const estimate = (await compress(original, COMPRESSION)).length;
+    const size = COMPACT_HEADER_BYTES + estimate + Math.ceil(estimate / 32) + 4096;
+    if (size >= moov.size) return null;
+    const patched = leading
+      ? patchMoovOffsets(original, moov.offset + moov.size, fileSize, size - moov.size)
+      : patchMoovOffsets(original, mdats[0].offset, moov.offset, size);
+    if (!patched) return null;
+    const data = await compress(patched, COMPRESSION);
+    if (COMPACT_HEADER_BYTES + data.length + 8 > size) return null;
+    return arrange(fileSize, moov, leading ? moov.offset : mdats[0].offset, compactIndex(data, moov.size, size));
   } finally {
     await handle.close();
   }
@@ -206,8 +260,8 @@ export class Mp4FaststartCache {
     this.totalBytes = 0;
   }
 
-  async get(path, info) {
-    const key = `${path}:${info.size}:${info.mtimeMs}`;
+  async get(path, info, { compact = false } = {}) {
+    const key = `${compact ? 'compact' : 'plain'}:${path}:${info.size}:${info.mtimeMs}`;
     const hit = this.plans.get(key);
     if (hit) {
       this.plans.delete(key);
@@ -221,13 +275,12 @@ export class Mp4FaststartCache {
     }
     let pending = this.inFlight.get(key);
     if (!pending) {
-      pending = buildFaststartPlan(path, info.size)
+      pending = (compact ? buildCompactPlan : buildFaststartPlan)(path, info.size)
         .then((plan) => {
           if (plan) this.storePlan(key, plan);
           else this.storeSkipped(key);
           return plan;
         })
-        .catch(() => null)
         .finally(() => {
           this.inFlight.delete(key);
         });

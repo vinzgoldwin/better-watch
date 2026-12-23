@@ -60,6 +60,7 @@ import UniformTypeIdentifiers
     @Published private(set) var syncPaused = false
     private var filterTask: Task<Void, Never>?
     private var scanTask: Task<Void, Never>?
+    private var storageTask: Task<Void, Never>?
     private var requestTask: Task<Void, Never>?
     private var playbackTask: Task<Void, Never>?
     private var generation = 0
@@ -189,7 +190,7 @@ import UniformTypeIdentifiers
             return phase == .stopped
         }
         guard phase == .running || phase == .stopped else { return false }
-        closeAllPlayback(); phase = .stopping; selected = nil; scanTask?.cancel(); filterTask?.cancel(); requestTask?.cancel()
+        closeAllPlayback(); phase = .stopping; selected = nil; scanTask?.cancel(); storageTask?.cancel(); filterTask?.cancel(); requestTask?.cancel()
         do {
             await SharedLibrary.shared.flush()
             SharedLibrary.shared.disconnect()
@@ -205,10 +206,13 @@ import UniformTypeIdentifiers
         try await applyLibraryData(data)
     }
     private func applyLibraryData(_ data: Data) async throws {
-        async let storage = try? JSONDecoder().decode(DriveStorage.self, from: API.data("/api/storage"))
+        storageTask?.cancel()
+        storageTask = Task {
+            let storage = try? JSONDecoder().decode(DriveStorage.self, from: await API.data("/api/storage"))
+            if !Task.isCancelled { self.storage = storage }
+        }
         let library = try await Task.detached { try JSONDecoder().decode(Library.self, from: data) }.value
         try Task.checkCancellation()
-        self.storage = await storage
         movies = library.movies; directories = library.directories; folderTitles = library.folderTitles ?? [:]; artistPhotos = library.artistPhotos ?? [:]
         allSeriesIDs = FilmQuery.seriesIDs(in: movies)
         folders = Array(Set(movies.map(\.topFolder))).sorted { $0.localizedStandardCompare($1) == .orderedAscending }

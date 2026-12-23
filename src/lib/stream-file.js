@@ -95,24 +95,25 @@ export function byteRange(header, size) {
 export async function streamFile(request, response, path, options = {}) {
   const info = await stat(path);
   if (!info.isFile()) throw new Error('Video is not a regular file');
-  const range = request.headers.range ? byteRange(request.headers.range, info.size) : undefined;
+  const plan = options.faststart && info.size > 0
+    ? (options.compact && await mp4Faststart.get(path, info, { compact: true })) || await mp4Faststart.get(path, info)
+    : null;
+  const size = plan?.size ?? info.size;
+  const range = request.headers.range ? byteRange(request.headers.range, size) : undefined;
   const headers = { 'accept-ranges': 'bytes', 'content-type': options.contentType || 'application/octet-stream', 'cache-control': options.cacheControl || 'private, no-store' };
   if (range === null) {
-    response.writeHead(416, { ...headers, 'content-range': `bytes */${info.size}` });
+    response.writeHead(416, { ...headers, 'content-range': `bytes */${size}` });
     response.end();
     return;
   }
-  const plan = options.faststart && info.size > 0 && request.method !== 'HEAD'
-    ? await mp4Faststart.get(path, info)
-    : null;
-  headers['content-length'] = range ? range.end - range.start + 1 : info.size;
-  if (range) headers['content-range'] = `bytes ${range.start}-${range.end}/${info.size}`;
+  headers['content-length'] = range ? range.end - range.start + 1 : size;
+  if (range) headers['content-range'] = `bytes ${range.start}-${range.end}/${size}`;
   response.socket?.setNoDelay(true);
   response.writeHead(range ? 206 : 200, headers);
   if (request.method === 'HEAD') { response.end(); return; }
   if (plan) {
     const start = range ? range.start : 0;
-    const end = range ? range.end : info.size - 1;
+    const end = range ? range.end : size - 1;
     await streamFaststartSlices(response, path, sliceFaststartPlan(plan, start, end));
     return;
   }

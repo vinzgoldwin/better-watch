@@ -21,7 +21,7 @@ struct Movie: Codable, Identifiable, Hashable {
     var prevPart: String?
     var nextPart: String?
     var seriesParts: [String]?
-    var displayTitle: String { title.replacingOccurrences(of: #"\s*\[HD\]\s*$"#, with: "", options: .regularExpression) }
+    var displayTitle: String { !title.contains("[HD]") ? title : title.replacingOccurrences(of: #"\s*\[HD\]\s*$"#, with: "", options: .regularExpression) }
     var minutes: String { guard let duration else { return "" }; return "\(max(1, Int(duration / 60)))m" }
     var year: String { String((releaseDate ?? "").prefix(4)) }
     var resolution: String { height.map { "\($0)p" } ?? "" }

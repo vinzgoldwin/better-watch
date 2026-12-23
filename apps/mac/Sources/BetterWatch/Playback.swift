@@ -264,7 +264,7 @@ struct PlaybackTrack: Identifiable, Equatable {
 struct MPVSurface: NSViewRepresentable {
     let playback: Playback
     func makeNSView(context: Context) -> MPVVideoView {
-        let view = MPVVideoView(url:API.url("/api/stream/" + playback.movie.id).absoluteString,start:playback.start,volume:playback.volume,paused:playback.paused) { [weak playback] state in
+        let view = MPVVideoView(url:API.url("/api/stream/" + playback.movie.id + "?index=compact").absoluteString,start:playback.start,volume:playback.volume,paused:playback.paused) { [weak playback] state in
             // MPVKit delivers snapshots only on the main queue.
             MainActor.assumeIsolated { playback?.receive(state) }
         }

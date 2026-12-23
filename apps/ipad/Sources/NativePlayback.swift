@@ -12,6 +12,7 @@ struct MediaDescription: Decodable {
     let audioTracks: [Audio]
     let subtitles: [Subtitle]
     let subtitleNotice: String?
+    var url: String { direct.map { $0 + "?index=compact" } ?? hls }
 }
 struct SubtitleCue {
     let start: Double, end: Double
@@ -84,7 +85,7 @@ struct SubtitleCue {
                 let media = try JSONDecoder().decode(MediaDescription.self, from: data)
                 try Task.checkCancellation(); self.media = media; duration = media.duration
                 if let english = media.subtitles.first(where: { ["eng", "en"].contains($0.language) }) { selectSubtitle(english.id) }
-                load(media.direct ?? media.hls, start: ResumePosition.validStart(SharedLibrary.shared.positions[movie.id]), autoplay: true)
+                load(media.url, start: ResumePosition.validStart(SharedLibrary.shared.positions[movie.id]), autoplay: true)
             } catch { if !Task.isCancelled { self.error = error.localizedDescription; preparing = false; updateLoading() } }
         }
     }
@@ -99,7 +100,7 @@ struct SubtitleCue {
             Task { @MainActor in
                 guard let self, !self.closed, self.player.currentItem === item else { return }
                 if item.status == .readyToPlay {
-                    self.player.seek(to: CMTime(seconds: start, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+                    self.player.seek(to: CMTime(seconds: start, preferredTimescale: 600), toleranceBefore: .positiveInfinity, toleranceAfter: .zero) { [weak self] _ in
                         Task { @MainActor in
                             guard let self, !self.closed, self.player.currentItem === item else { return }
                             self.preparing = false; self.updateLoading()
@@ -164,7 +165,7 @@ struct SubtitleCue {
                 let data = try await API.data("/api/playback/" + movie.id + "?audio=\(id)")
                 let media = try JSONDecoder().decode(MediaDescription.self, from: data)
                 try Task.checkCancellation(); self.media = media; fallback = false
-                load(media.direct ?? media.hls, start: start, autoplay: autoplay)
+                load(media.url, start: start, autoplay: autoplay)
             } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
         }
     }

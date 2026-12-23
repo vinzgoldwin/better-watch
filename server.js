@@ -5,6 +5,7 @@ import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, stat
 import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import http from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
 import { homedir } from 'node:os';
 import { gzipSync } from 'node:zlib';
 import { DrivePower } from './src/lib/drive-power.js';
@@ -39,6 +40,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '127.0.0.1';
 const REMOTE_PLAYBACK = process.env.REMOTE_PLAYBACK === '1';
+const PREPARE_MEDIA = process.env.PREPARE_MEDIA === '1';
 const LIBRARY_ROOT = process.env.LIBRARY_ROOT || '/Volumes/Ultra Touch';
 const CACHE_DIR = process.env.CACHE_DIR || join(LIBRARY_ROOT, '.better-watch-cache');
 const THUMB_DIR = join(CACHE_DIR, 'thumbs');
@@ -543,7 +545,7 @@ async function generatePosterCover(id, width, options) {
 async function generateSprite(movie, options) {
   const path = join(SPRITE_DIR, `${movie.id}-v1.jpg`);
   if (await cachedMedia(path)) return path;
-  return mediaQueue.enqueue(`sprite:${movie.id}`, async () => {
+  return spriteQueue.enqueue(`sprite:${movie.id}`, async () => {
     await mkdir(SPRITE_DIR, { recursive: true });
     if (await cachedMedia(path)) return path;
     const partial = `${path}.partial.jpg`;
@@ -635,11 +637,13 @@ async function buildThumb(filePath, id, duration) {
 }
 
 const mediaQueue = new MediaQueue();
+const previewQueue = new MediaQueue();
+const spriteQueue = new MediaQueue();
 
-async function generatePreview(filePath, id, duration, moment, signal) {
+async function generatePreview(filePath, id, duration, moment, options) {
   const filename = moment === undefined ? `${id}-hd-v3.mp4` : `${id}-moment-${moment}-hd-v3.mp4`;
   if (await cachedMedia(join(PREVIEW_DIR, filename))) return `/previews/${filename}`;
-  return mediaQueue.enqueue(`preview:${id}:${moment ?? 'legacy'}`, () => buildPreview(filePath, id, duration, moment), { priority: 2, signal });
+  return previewQueue.enqueue(`preview:${id}:${moment ?? 'legacy'}`, () => buildPreview(filePath, id, duration, moment), options);
 }
 
 async function buildPreview(filePath, id, duration, moment) {
@@ -681,7 +685,7 @@ async function buildPreview(filePath, id, duration, moment) {
       '-c:v',
       'libx264',
       '-preset',
-      'ultrafast',
+      'veryfast',
       '-crf',
       '23',
       '-movflags',
@@ -695,6 +699,35 @@ async function buildPreview(filePath, id, duration, moment) {
   }
 
   return `/previews/${filename}`;
+}
+
+let preparedLibrary = null;
+
+async function prepareMedia(posterIds) {
+  const { movies } = library;
+  if (!PREPARE_MEDIA || library.scanning || (preparedLibrary?.movies === movies && preparedLibrary.posterIds === posterIds)) return;
+  const current = preparedLibrary = { movies, posterIds };
+  const background = { priority: -1 };
+  const steps = [
+    (movie) => (posterIds.has(movie.id) ? generatePosterCover(movie.id, 960, background) : generateCover(movie, 960, background)),
+    (movie) => generatePreview(movie.path, movie.id, movie.duration, 0, background),
+    (movie) => generateSprite(movie, background)
+  ];
+  for (const step of steps) {
+    for (const movie of movies) {
+      while (drivePower.active) await delay(1000);
+      if (preparedLibrary !== current || library.movies !== movies) return;
+      try {
+        await step(movie);
+      } catch (error) {
+        if (!existsSync(CACHE_DIR)) {
+          preparedLibrary = null;
+          return;
+        }
+        console.error(`Could not prepare ${movie.relativePath}: ${error.message}`);
+      }
+    }
+  }
 }
 
 async function loadCachedIndex() {
@@ -1028,7 +1061,7 @@ function warmMoviePlayback(movie) {
       .then(async ([path, root]) => {
         if (!path.startsWith(root + '/')) return;
         const info = await stat(path);
-        if (info.isFile() && info.size > 0) await mp4Faststart.get(path, info);
+        if (info.isFile() && info.size > 0) await Promise.all([mp4Faststart.get(path, info), mp4Faststart.get(path, info, { compact: true })]);
       })
       .catch(() => {});
   }
@@ -1171,7 +1204,7 @@ async function handleApi(request, response) {
       const root = await realpath(LIBRARY_ROOT);
       if (!path.startsWith(root + '/')) throw new Error('Video is outside the library');
       const isMp4 = ['.mp4', '.m4v', '.mov'].includes(extname(path).toLowerCase());
-      await streamFile(request, response, path, { contentType: isMp4 ? 'video/mp4' : 'application/octet-stream', faststart: isMp4 });
+      await streamFile(request, response, path, { contentType: isMp4 ? 'video/mp4' : 'application/octet-stream', faststart: isMp4, compact: url.searchParams.get('index') === 'compact' });
     } catch (error) {
       if (!response.headersSent) sendJson(response, 404, { error: error.message });
       else response.destroy(error);
@@ -1198,6 +1231,7 @@ async function handleApi(request, response) {
     await drivePower.connect();
     const [metadata, photos, posterIds] = await Promise.all([catalogMetadata.current(), artistPhotos.current(), posters.current()]);
     const cached = getCachedLibrary(metadata, photos, posterIds);
+    prepareMedia(posterIds);
     if (acceptsGzip(request)) {
       response.writeHead(200, {
         'content-type': 'application/json; charset=utf-8',
@@ -1321,7 +1355,7 @@ async function handleApi(request, response) {
       warmMoviePlayback(movie);
       const controller = new AbortController();
       response.once('close', () => controller.abort());
-      const preview = await generatePreview(movie.path, movie.id, movie.duration, moment, controller.signal);
+      const preview = await generatePreview(movie.path, movie.id, movie.duration, moment, { signal: controller.signal });
       if (response.destroyed) return;
       if (moment === undefined) {
         movie.preview = preview;

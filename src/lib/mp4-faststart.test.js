@@ -6,7 +6,7 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { buildFaststartPlan, Mp4FaststartCache, patchMoovOffsets } from './mp4-faststart.js';
+import { buildCompactPlan, buildFaststartPlan, Mp4FaststartCache, patchMoovOffsets } from './mp4-faststart.js';
 import { streamFile } from './stream-file.js';
 
 function box(type, payload) {
@@ -114,6 +114,49 @@ test('virtual faststart reorders moov ahead of mdat with bit-exact decoded outpu
       server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));
     }
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('compact streams shrink the index and decode identically whether it leads or trails the film', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'bw-compact-'));
+  let source;
+  const server = http.createServer((req, res) => {
+    streamFile(req, res, source, { contentType: 'video/mp4', faststart: true, compact: true }).catch(() => res.destroy());
+  });
+  try {
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const url = `http://127.0.0.1:${server.address().port}`;
+    const trailing = join(dir, 'trailing.mp4');
+    const leading = join(dir, 'leading.mp4');
+    execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=64x36:rate=60:duration=420', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=420', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', trailing]);
+    execFileSync('ffmpeg', ['-v', 'error', '-i', trailing, '-c', 'copy', '-movflags', '+faststart', leading]);
+    const decode = (path) => execFileSync('ffmpeg', ['-v', 'error', '-ss', '300', '-i', path, '-t', '2', '-f', 'framemd5', '-'], { encoding: 'utf8' });
+    for (source of [trailing, leading]) {
+      const info = await stat(source);
+      const plan = await buildCompactPlan(source, info.size);
+      assert.ok(plan, 'expected a large index to be compacted');
+      assert.ok(plan.size < info.size);
+      const full = await fetch(url);
+      assert.equal(Number(full.headers.get('content-length')), plan.size);
+      const bytes = Buffer.from(await full.arrayBuffer());
+      assert.equal(bytes.length, plan.size);
+      assert.ok(bytes.indexOf('cmov') < bytes.indexOf('mdat'));
+      const copy = join(dir, 'copy.mp4');
+      await writeFile(copy, bytes);
+      assert.equal(decode(copy), decode(source));
+      const [, index, media] = plan.segments;
+      for (const [start, end] of [[index.start - 4, index.start + 40], [media.start - 40, media.start + 40], [plan.size - 32, plan.size - 1]]) {
+        const ranged = await fetch(url, { headers: { Range: `bytes=${start}-${end}` } });
+        assert.equal(ranged.headers.get('content-range'), `bytes ${start}-${end}/${plan.size}`);
+        assert.deepEqual(Buffer.from(await ranged.arrayBuffer()), bytes.subarray(start, end + 1));
+      }
+      assert.equal(Number((await fetch(url, { method: 'HEAD' })).headers.get('content-length')), plan.size);
+    }
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
     await rm(dir, { recursive: true, force: true });
   }
 });

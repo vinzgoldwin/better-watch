@@ -708,8 +708,14 @@ final class FilmCard: NSCollectionViewItem {
 
     private static func titleHeight(_ title: String, width: CGFloat) -> CGFloat {
         guard width > 0, !title.isEmpty else { return titleLine }
-        let height = (title as NSString).boundingRect(with: NSSize(width: width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin], attributes: [.font: titleFont]).height
-        return height > titleLine * 1.5 ? titleLine * 2 : titleLine
+        return titleWidth(title) > width ? titleLine * 2 : titleLine
+    }
+    private static var titleWidths: [String: CGFloat] = [:]
+    private static func titleWidth(_ title: String) -> CGFloat {
+        if let width = titleWidths[title] { return width }
+        let width = (title as NSString).size(withAttributes: [.font: titleFont]).width
+        titleWidths[title] = width
+        return width
     }
 
     private func renderText() {
